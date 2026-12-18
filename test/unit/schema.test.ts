@@ -170,7 +170,7 @@ describe('migrate', () => {
             await old.run('CREATE TABLE Media (id INTEGER PRIMARY KEY, mediaCollectionID INTEGER)');
             await old.run('PRAGMA user_version = 10');
             const before = await schemaSnapshot(old);
-            await assert.rejects(migrate(old), /predates the schema reset.*Delete db\/media\.sqlite3/);
+            await assert.rejects(migrate(old), /predates the schema reset.*Delete the database file \(DATABASE_PATH/);
             assert.deepEqual(await schemaSnapshot(old), before);
             assert.equal((await old.get('PRAGMA user_version')).user_version, 10);
         } finally {

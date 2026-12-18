@@ -1,6 +1,6 @@
 ## Overview
 
-Mimi-API (formerly Image Collection Backend, or ICB) is a REST API that indexes image files and web-safe video files from local directories that are provided at runtime from `/directories.json`, and stores them in a Sqlite database along with relevant metadata. These images are then made available at various endpoints that allow for organization, filtering, and displaying the media in a front-end application.
+Mimi-API (formerly Image Collection Backend, or ICB) is a REST API that indexes image files and web-safe video files from local directories that are listed in `directories.json` (see [Configuration](#configuration)), and stores them in a Sqlite database along with relevant metadata. These images are then made available at various endpoints that allow for organization, filtering, and displaying the media in a front-end application.
 
 This is a hobby project, and as such is currently intended to run locally, and be accessed by a front-end that also runs locally.
 
@@ -12,7 +12,7 @@ Media nodes persist between server restarts, and images are linked to their rele
 Byte-for-byte duplicate files are merged into the same Media node, which is identified by the sha256 of the file's bytes (`imageHash`, 64 lowercase hex characters). Copies that are resized or compressed differently are separate nodes; a system to sort out these near-matches is planned as a future feature.
 
 #### Loading Local Media
-In order to use Mimi-API, first load images that you want to be made available. On server start, the app checks `directories.json` for each `name`/`path` provided, and either creates or re-mounts the images to media nodes.
+In order to use Mimi-API, first load images that you want to be made available. On server start, the app checks the directories file (`directories.json` unless `DIRECTORIES_FILE` says otherwise) for each `name`/`path` provided, and either creates or re-mounts the images to media nodes.
 
 Supported file types are `jpg`, `jpeg`, `png`, `webp`, `gif`, `mp4` and `webm`, in any case (`photo.JPG` is a `jpg`). Each file's header is checked before it's added: a file whose contents don't match its extension (a text file named `.png`, say) is skipped with a warning and gets no Media node. A file whose header is fine but whose data is damaged is still added, but gets no thumbnail.
 
@@ -30,7 +30,30 @@ When a call is made, the API finds image nodes in the database that match the re
 
 All app source is written in Typescript, using `import`/`export`, and compiles to CommonJS Javascript in `/build`, which is what the server runs. The only plain Javascript files are the build helpers in `scripts/`, which Node runs directly before anything is compiled.
 
-Compiled output lives only in `/build`, which is git-ignored and regenerated on every build. Never edit files in `/build`. `views/` and `public/` are copied, and `directories.json` is emitted by the compiler, at build time, so they take effect on the next `npm start`.
+Compiled output lives only in `/build`, which is git-ignored and regenerated on every build. Never edit files in `/build`. `views/` and `public/` are copied at build time, so they take effect on the next `npm start`. The directories file is read when the server starts, so a change to it needs only a restart.
+
+## Configuration
+
+The server reads these settings from the environment. `npm start` also loads them from a `.env` file at the repo root if there is one; anything set in the shell wins over `.env`. Copy `.env.example` to `.env` to start one. `.env` is git-ignored.
+
+| Variable | Default | What it sets |
+| --- | --- | --- |
+| `DATABASE_PATH` | `./db/media.sqlite3` | The SQLite database file. Its folder is created if it doesn't exist. |
+| `DIRECTORIES_FILE` | `./directories.json` | The JSON list of `{ "name", "path" }` directories to serve. The server won't start if it's missing or malformed. |
+| `THUMBNAIL_DIR` | `./db/thumbnails` | The thumbnail cache. Thumbnails are named by file hash, so several databases can share one. |
+| `PORT` | `3000` | The port the server listens on. |
+| `PERCEPTUAL_HASH_WORKERS` | threadpool size − 1 | How many workers compute perceptual hashes. |
+| `THUMBNAIL_CONCURRENCY` | `2` | How many thumbnails are made at once. |
+
+Relative paths resolve against the folder the server is started from, which is the repo root with `npm start`.
+
+To run a second server on a scratch database next to the live one, for example for front-end tests that write data, override the settings in the shell. In PowerShell:
+
+```powershell
+$env:DATABASE_PATH = "./db/scratch.sqlite3"; $env:DIRECTORIES_FILE = "./scratch-directories.json"; $env:PORT = "3001"; npm start
+```
+
+Delete the scratch database file (and its `-wal` and `-shm` files) to start it fresh.
 
 ## Usage and available scripts
 
@@ -560,11 +583,11 @@ curl -X POST http://localhost:<port>/hydrus/files/buy -H "Authorization: Bearer 
 ### Available Commands
 ``npm run build``
 
-Deletes `/build`, compiles all Typescript (and `directories.json`) into `/build` with the same directory structure as the project root, then copies runtime assets (`views/`, `public/`) into it. The build fails without emitting anything if there are type errors.
+Deletes `/build`, compiles all Typescript into `/build` with the same directory structure as the project root, then copies runtime assets (`views/`, `public/`) into it. The build fails without emitting anything if there are type errors.
 
 ``npm start``
 
-Runs a fresh build (via `prestart`), then starts the server from `build/bin/www.js`.
+Runs a fresh build (via `prestart`), then starts the server from `build/bin/www.js`, loading `.env` if there is one.
 
 ``npm run clean``
 
@@ -576,7 +599,7 @@ Runs the test suite with Mocha. Tests run against the source through `tsx`, so t
 
 ## Testing
 
-Tests use [Mocha](https://mochajs.org/) as the runner, [Supertest](https://www.npmjs.com/package/supertest) for requests against the app, and `node:assert` for assertions. They never touch `./db/media.sqlite3` or the folders in `directories.json`: each suite gets a fresh in-memory database, and the app serves `test/fixtures/images/` at `/fixtures`.
+Tests use [Mocha](https://mochajs.org/) as the runner, [Supertest](https://www.npmjs.com/package/supertest) for requests against the app, and `node:assert` for assertions. They never touch the database at `DATABASE_PATH` or the folders in the directories file, and don't load `.env`: each suite gets a fresh in-memory database, and the app serves `test/fixtures/images/` at `/fixtures`.
 
 - `test/unit/` for repository and service functions, called directly with a test database.
 - `test/integration/` for HTTP requests against the app.

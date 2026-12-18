@@ -6,7 +6,7 @@
     "clean": "node scripts/clean.js",
     "build": "npm run clean && tsc -p tsconfig.json && node scripts/copy-assets.js",
     "prestart": "npm run build",
-    "start": "node ./build/bin/www.js",
+    "start": "node --env-file-if-exists=.env ./build/bin/www.js",
     "test": "mocha"
   },
   "dependencies": {

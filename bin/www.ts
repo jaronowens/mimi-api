@@ -14,9 +14,18 @@ import { createPerceptualHashJob, workerCountFromEnv } from '../service/perceptu
 import { createThumbnailService } from '../service/thumbnailService';
 import { createThumbnailJob } from '../service/thumbnailJob';
 import { createHydrusClient } from '../service/hydrusClient';
-import directories from '../directories.json';
+import { databasePathFromEnv, directoriesFileFromEnv, ensureDatabaseFolder, readDirectories } from '../util/config';
 
 const debug = createDebug('mimi-api:server');
+
+/**
+ * Read the settings (util/config.ts): DATABASE_PATH and DIRECTORIES_FILE, from the environment or .env.
+ */
+
+const databasePath = databasePathFromEnv();
+const directories = readDirectories(directoriesFileFromEnv());
+ensureDatabaseFolder(databasePath);
+console.log(`Using database ${databasePath}`);
 
 /**
  * Open the database and build the app. One connection for the whole app, stored as a promise
@@ -24,12 +33,12 @@ const debug = createDebug('mimi-api:server');
  */
 
 const dbConnection = open({
-  filename: './db/media.sqlite3',
+  filename: databasePath,
   driver: sqlite3.verbose().Database
 });
 
 /**
- * Sync the database with directories.json. Not awaited, so the server listens while sync runs;
+ * Sync the database with the directories file. Not awaited, so the server listens while sync runs;
  * the app answers 503 on /media until it finishes (see createApp in app.ts).
  */
 

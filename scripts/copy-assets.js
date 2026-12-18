@@ -4,7 +4,7 @@ const path = require('path');
 const root = path.join(__dirname, '..');
 const out = path.join(root, 'build');
 
-// Everything else in build/ is emitted by tsc (including directories.json, via resolveJsonModule)
+// Everything else in build/ is emitted by tsc
 const assets = [
   'views',
   'public',

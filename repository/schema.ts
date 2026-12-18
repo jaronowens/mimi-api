@@ -302,7 +302,7 @@ const migrateTo = async (db, target: number) => {
     if (user_version > 0 && application_id !== APPLICATION_ID) {
         throw new Error(
             `Database schema version ${user_version} predates the schema reset (specs/cleanup). ` +
-            'Delete db/media.sqlite3 and restart to rebuild it.'
+            'Delete the database file (DATABASE_PATH, db/media.sqlite3 by default) and restart to rebuild it.'
         );
     }
     if (user_version > CURRENT_VERSION) {
