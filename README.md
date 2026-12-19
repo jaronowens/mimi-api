@@ -70,6 +70,7 @@ Delete the scratch database file (and its `-wal` and `-shm` files) to start it f
 | `/media` | DELETE | Deletes up to 500 media nodes in one go (`{ "media": [ids] }`). Returns `{ deleted, notFound }`. |
 | `/media/deleted` | GET | Lists deleted media (the blacklist), newest first, with what each item was and any of its files still on disk. |
 | `/media/deleted/:hash` | DELETE | Restores a deleted hash. Files with that hash get a new media node, with no tags or user data. |
+| `/tags` | GET | Lists every tag name, sorted, or one namespace's with `?namespace=`. With `?search=`, answers tag suggestions instead: `[{ name, count }]`, best match first (see [`/tags`](#tags)). |
 | `/namespaces` | GET | Lists every tag namespace in use, with how many tags it has and how many media items have one of them. |
 | `/namespaces/:namespace` | PUT | Renames a namespace (`{ "name": "creator" }`): every tag in it is renamed, merging into tags that already exist. |
 | `/user/login` | POST | Exchanges a username and PIN for a 30-day bearer token. No token needed. |
@@ -224,6 +225,22 @@ A new tag name (through `/tags` or `/media/:id`) gets `400` if it:
 A tag that already has such a name (from before these rules) can still be read, renamed, deleted and kept on media.
 
 `GET /tags?namespace=creator` lists only the `creator:` tags. `?namespace=` (empty) lists the tags with no namespace.
+
+##### Tag suggestions
+
+`GET /tags?search=<text>&count=<n>` is for autocomplete. Instead of every name, it answers up to `count` tags (10 by default, at most 100) whose name contains the text, each with how many media items it would find (see [specs/21-tag-suggestions](specs/21-tag-suggestions/spec.md)):
+
+```json
+[{ "name": "elf", "count": 212 }, { "name": "elf ears", "count": 40 }, { "name": "character:elf queen", "count": 3 }]
+```
+
+- **Matching:** the text is normalized like a tag name (so `Creator : Ow` is `creator:ow`) and matched anywhere in the name. `%`, `_`, `*` and a leading `-` are ordinary characters here, not search syntax.
+- **Order:** names that start with the text first, then namespaced tags whose subtag starts with it (`owl` finds `creator:owler`), then the rest. Within each, the highest `count` first, then by name.
+- **`count`** is the number of media items **with a file** that have the tag: what `GET /media?tags=["<name>"]` would return now. Unmounted items don't count, and loaned items count only while Hydrus is connected, so counts drop while it's down. Tags no such item has aren't suggested. (`GET /tags/:tagName` counts every linked item instead.)
+- **`namespace`** combines with `search`: `?namespace=creator&search=ow`.
+- An empty `search`, a repeated `search` or `count`, a `count` outside 1 to 100, and `count` without `search` get `400`.
+
+Without `search`, `GET /tags` answers the plain sorted list of names, as above.
 
 ##### Namespaces
 

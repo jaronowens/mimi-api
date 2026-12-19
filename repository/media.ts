@@ -131,6 +131,14 @@ const fileColumn = (column: 'extension' | 'isVideo'): string =>
 /* A loaned row has no file name of its own: its node is named <hash>.<extension>, so its name filter matches that. */
 const FILE_NAME: string = `CASE WHEN Media.isMounted = 1 THEN Local.name ELSE Media.imageHash || '.' || hf.extension END`;
 
+/*
+ * Whether a Media row has a file under the file-source rule (specs/18-hydrus-loaned-media, specs/19-hydrus-mirror):
+ * mounted, or loaned and in Hydrus while a connection exists. Binds one parameter, 1 when Hydrus is connected, else 0.
+ * Needs HydrusFiles joined as `hf`. Shared with the tag suggestion counts (repository/tags.ts, specs/21-tag-suggestions)
+ * so a suggestion's count is what GET /media finds.
+ */
+const HAS_FILE_SQL: string = '(Media.isMounted = 1 OR (? = 1 AND hf.inHydrus = 1))';
+
 /* Options for getMedia and countMedia. */
 type MediaQueryOptions = {
     userID?: number;
@@ -148,7 +156,7 @@ type MediaQueryOptions = {
  */
 const mediaQueryParts = (search: MediaSearch, joinUser: boolean, userID: number | undefined, hydrusActive: boolean) => {
     const active = hydrusActive ? 1 : 0;
-    const where: string[] = ['(Media.isMounted = 1 OR (? = 1 AND hf.inHydrus = 1))'];
+    const where: string[] = [HAS_FILE_SQL];
     const params: unknown[] = [active];
 
     // name, extension and isVideo match the representative file (Media.sourceID) only, not every duplicate
@@ -592,7 +600,7 @@ const setPerceptualHashes = async (db, results: { id: number, value: string }[])
 }
 
 export {
-    setMediaTypeLocal, markTagsEdited, getPrunableMediaIDs, countMedia, countUnmountedMedia, MediaQueryOptions,
+    HAS_FILE_SQL, setMediaTypeLocal, markTagsEdited, getPrunableMediaIDs, countMedia, countUnmountedMedia, MediaQueryOptions,
     getMediaNeedingPerceptualHash,
     getMediaNeedingThumbnail,
     getThumbnailSource,

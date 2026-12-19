@@ -1,11 +1,12 @@
 import createError from 'http-errors';
-import { TagDetail, TagRef } from '../entity/tag';
+import { TagDetail, TagRef, TagSuggestion } from '../entity/tag';
 import {
-    getTagNames, getTagByName, countMediaForTag, insertTag, renameTag, deleteTag, moveTagLinks,
+    getTagNames, suggestTags as suggestTagRows, getTagByName, countMediaForTag, insertTag, renameTag, deleteTag, moveTagLinks,
     getTagIDsForMedia, linkTag, unlinkTag, TagRow,
 } from '../repository/tags';
 import { mediaExists, markTagsEdited } from '../repository/media';
 import { withTransaction } from '../util/transaction';
+import { isHydrusActive } from './fileSource';
 import { normalizeTag, checkNewTagName, assertAllowedTagName } from '../util/tags';
 import { renameTagInSavedSearches } from './savedSearchService';
 import { onTagRenamed, beforeTagMerged, beforeTagDeleted, onMediaTagsChanged } from './rankService';
@@ -35,13 +36,46 @@ const findOrCreateTagID = async (db, name: string): Promise<number> => {
  * namespace, normalized like a name; an empty string gives the tags with no namespace. Anything but one string is a 400.
  */
 const listTags = async (db, rawNamespace?: unknown): Promise<string[]> => {
+    return getTagNames(db, { namespace: parseNamespaceFilter(rawNamespace) });
+}
+
+/* GET /tags's namespace filter: undefined for none, null for "no namespace" (empty), or the normalized namespace. */
+const parseNamespaceFilter = (rawNamespace: unknown): string | null | undefined => {
     if (rawNamespace === undefined) {
-        return getTagNames(db);
+        return undefined;
     }
     if (typeof rawNamespace !== 'string') {
         throw createError(400, 'namespace must be a single string');
     }
-    return getTagNames(db, { namespace: rawNamespace.trim() === '' ? null : normalizeTag(rawNamespace) });
+    return rawNamespace.trim() === '' ? null : normalizeTag(rawNamespace);
+}
+
+const DEFAULT_SUGGESTION_COUNT = 10;
+const MAX_SUGGESTION_COUNT = 100;
+
+/*
+ * GET /tags?search= (specs/21-tag-suggestions): up to `count` tags whose name contains the normalized search text, each
+ * with how many media items with a file have it, best first. `query` is the request's query; GET /tags only calls this
+ * when `search` is present.
+ */
+const suggestTags = async (db, query: Record<string, unknown>): Promise<TagSuggestion[]> => {
+    const { search: rawSearch, count: rawCount, namespace: rawNamespace } = query;
+    if (typeof rawSearch !== 'string') {
+        throw createError(400, 'search must be a single string');
+    }
+    if (rawSearch.trim() === '') {
+        throw createError(400, 'search can\'t be empty');
+    }
+    let count = DEFAULT_SUGGESTION_COUNT;
+    if (rawCount !== undefined) {
+        count = typeof rawCount === 'string' && /^[1-9]\d*$/.test(rawCount) ? Number(rawCount) : NaN;
+        if (!(count <= MAX_SUGGESTION_COUNT)) {
+            throw createError(400, `count must be a whole number from 1 to ${MAX_SUGGESTION_COUNT}`);
+        }
+    }
+    const namespace = parseNamespaceFilter(rawNamespace);
+    const hydrusActive = await isHydrusActive(db);
+    return suggestTagRows(db, normalizeTag(rawSearch), { namespace, count, hydrusActive });
 }
 
 const getTagDetail = async (db, rawName: unknown): Promise<TagDetail> => {
@@ -171,4 +205,4 @@ const setMediaTagsInTransaction = async (db, mediaID: number, names: string[]): 
     return changed;
 }
 
-export { tagURL, listTags, getTagDetail, createTag, renameOrMergeTag, renameOrMergeInTransaction, removeTag, setMediaTags, setMediaTagsInTransaction };
+export { tagURL, listTags, suggestTags, getTagDetail, createTag, renameOrMergeTag, renameOrMergeInTransaction, removeTag, setMediaTags, setMediaTagsInTransaction };

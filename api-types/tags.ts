@@ -26,3 +26,10 @@ export interface NamespaceRename {
     renamed: number;
     merged: number;
 }
+
+/* GET /tags?search= (specs/21-tag-suggestions): one suggested tag, and how many media items with a file (what GET /media
+ * can return) have it. Tags no such item has aren't suggested, so count is at least 1. */
+export interface TagSuggestion {
+    name: string;
+    count: number;
+}

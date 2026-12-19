@@ -1,3 +1,5 @@
+import { HAS_FILE_SQL } from './media';
+
 /*
  * Tags and their links to Media rows (specs/09-tags). Names are stored already normalized (see normalizeTag in
  * util/tags.ts). None of these open a transaction: the caller runs writes inside withTransaction.
@@ -10,15 +12,56 @@ type TagRow = { id: number, name: string };
  * (specs/20-tag-namespaces). Tags.namespace and Tags.subtag are generated from the name (migration 6).
  */
 const getTagNames = async (db, filter: { namespace?: string | null } = {}): Promise<string[]> => {
-    let rows;
-    if (filter.namespace === undefined) {
-        rows = await db.all('SELECT name FROM Tags ORDER BY name');
-    } else if (filter.namespace === null) {
-        rows = await db.all('SELECT name FROM Tags WHERE namespace IS NULL ORDER BY name');
-    } else {
-        rows = await db.all('SELECT name FROM Tags WHERE namespace = ? ORDER BY name', [filter.namespace]);
-    }
+    const { sql, params } = namespaceCondition(filter.namespace);
+    const rows = await db.all(`SELECT name FROM Tags WHERE ${sql} ORDER BY name`, params);
     return rows.map(row => row.name);
+}
+
+/* A WHERE condition on Tags for a namespace filter: any namespace (undefined), none (null), or exactly this one. */
+const namespaceCondition = (namespace: string | null | undefined): { sql: string, params: unknown[] } => {
+    if (namespace === undefined) {
+        return { sql: '1 = 1', params: [] };
+    }
+    if (namespace === null) {
+        return { sql: 'Tags.namespace IS NULL', params: [] };
+    }
+    return { sql: 'Tags.namespace = ?', params: [namespace] };
+}
+
+type TagSuggestionRow = { name: string, count: number };
+
+/*
+ * Up to `count` tags whose name contains `text` (already normalized), each with how many media items with a file have
+ * it (HAS_FILE_SQL, the same rule as GET /media). Tags no such item has are left out. Ordered by tier (the name starts
+ * with the text, then the subtag of a namespaced tag does, then the rest), then count descending, then name
+ * (specs/21-tag-suggestions). The matching tags are picked first, so only their links are counted. instr, not LIKE, so
+ * nothing in `text` is a wildcard. Media_Tags and HydrusFiles have one row per link and per media, so COUNT(*) counts
+ * each media item once.
+ */
+const suggestTags = async (
+    db, text: string, { namespace, count, hydrusActive }: { namespace?: string | null, count: number, hydrusActive: boolean },
+): Promise<TagSuggestionRow[]> => {
+    const filter = namespaceCondition(namespace);
+    // parameters in the order their ? appear in the SQL text
+    const params = [text, text, text, text, text, ...filter.params, hydrusActive ? 1 : 0, count];
+    return db.all(`
+        WITH matched AS MATERIALIZED (
+            SELECT Tags.id, Tags.name,
+                   CASE WHEN substr(Tags.name, 1, length(?)) = ? THEN 0
+                        WHEN Tags.namespace IS NOT NULL AND substr(Tags.subtag, 1, length(?)) = ? THEN 1
+                        ELSE 2 END AS tier
+            FROM Tags
+            WHERE instr(Tags.name, ?) > 0 AND ${filter.sql}
+        )
+        SELECT matched.name, COUNT(*) AS count
+        FROM matched
+        JOIN Media_Tags ON Media_Tags.tagID = matched.id
+        JOIN Media ON Media.id = Media_Tags.mediaID
+        LEFT JOIN HydrusFiles hf ON hf.mediaID = Media.id
+        WHERE ${HAS_FILE_SQL}
+        GROUP BY matched.id
+        ORDER BY matched.tier, count DESC, matched.name
+        LIMIT ?`, params);
 }
 
 type NamespacedTagRow = { id: number, name: string, subtag: string };
@@ -109,6 +152,8 @@ const unlinkTag = async (db, mediaID: number, tagID: number) => {
 export {
     TagRow,
     NamespacedTagRow,
+    TagSuggestionRow,
+    suggestTags,
     getTagNames,
     getTagsInNamespace,
     listNamespaces,
