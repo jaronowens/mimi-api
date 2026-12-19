@@ -78,7 +78,9 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
   // set up cors and query parser
   // first, so every handler after it builds media URLs on the host the request was sent to (util/requestURL.ts)
   app.use(requestBase);
-  app.use(cors());
+  // Retry-After must be exposed or browsers hide it from scripts, and a front end can't tell a starting database
+  // (wait and retry) from a failed one
+  app.use(cors({ exposedHeaders: ['Retry-After'] }));
   // Express 5 defaults to the 'simple' parser; 'extended' keeps nested queries like ?a[b]=1
   app.set('query parser', 'extended');
 

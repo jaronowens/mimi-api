@@ -20,6 +20,11 @@ describe('database readiness', () => {
         await request(app).post('/media').send({ filepath: 'x.jpg' }).expect(503);
     });
 
+    it('exposes Retry-After to cross-origin browser scripts', async () => {
+        await request(app).get('/media').set('Origin', 'http://localhost:5173')
+            .expect(503).expect('Access-Control-Expose-Headers', 'Retry-After');
+    });
+
     it('serves /media once startup has finished', async () => {
         ready.resolve();
         await ready.promise;
