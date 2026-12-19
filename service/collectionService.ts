@@ -15,7 +15,7 @@ import { getMediaPreviewRowsByIds } from '../repository/media';
 import { parseBody } from '../util/body';
 import { withTransaction } from '../util/transaction';
 import { getMediaNodesByIds } from './mediaService';
-import { resolveFile, isHydrusActive } from './fileSource';
+import { resolveFile, hasHydrusConnection } from './fileSource';
 
 const NAME_MAX_LENGTH = 128;
 const DESCRIPTION_MAX_LENGTH = 2000;
@@ -227,7 +227,8 @@ const toBase = (row: CollectionRow, coverImage: string | null, mediaCount: numbe
 
 /* The full response for one collection, with its media as nodes in collection order. */
 const buildDetail = async (db, row: CollectionRow, withThumbnails: boolean): Promise<CollectionDetail> => {
-    const media = await getMediaNodesByIds(db, await getMediaIDsForCollection(db, row.id));
+    // loaned items keep their file fields while Hydrus is offline (specs/22-hydrus-availability)
+    const media = await getMediaNodesByIds(db, await getMediaIDsForCollection(db, row.id), { rule: 'connected' });
     const cover = media.find(node => node.id === row.coverMediaID) ?? null;
     const detail: CollectionDetail = { ...toBase(row, cover?.previewURL ?? null, media.length), media };
     if (withThumbnails) {
@@ -254,10 +255,11 @@ const listCollections = async (db, user: CurrentUser, query: unknown): Promise<C
     const neededIDs = withThumbnails
         ? [...new Set(links.map(link => link.mediaID))]
         : [...new Set(rows.map(row => row.coverMediaID).filter(id => id !== null))];
-    const hydrusActive = await isHydrusActive(db);
+    const hydrusActive = await hasHydrusConnection(db);
     const sources = new Map<number, ThumbnailSource>(
         (await getMediaPreviewRowsByIds(db, neededIDs)).map(row => {
-            // the file-source rule, as for nodes: media with no file anywhere have no preview
+            // the file-source rule, as for nodes, with the connected rule (specs/22-hydrus-availability): media with no file
+            // anywhere have no preview
             const { imageURL, previewURL } = resolveFile(row, hydrusActive);
             return [row.id, { id: row.id, imageURL, previewURL }];
         })

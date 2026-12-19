@@ -174,7 +174,7 @@ Each item then looks like this, with the `user` and `apps` objects added to the 
   "apps": { "session": { "viewed": 12, "liked": 3 }, "quiz": {} } }
 ```
 
-**Where an item's file comes from.** Every media node has `fileSource`: `local` when the item has a file on disk, `hydrus` when it's a *loaned* item whose file comes from Hydrus (see [`/hydrus`](#hydrus)), or `null` when it has no file anywhere, in which case every file field is `null`. `GET /media`, `GET /media/:id`, collections and rank matchups show loaned items too. `GET /media/unmounted` lists items with no file anywhere, leaving out the ones Hydrus had when Mimi last checked.
+**Where an item's file comes from.** Every media node has `fileSource`: `local` when the item has a file on disk, `hydrus` when it's a *loaned* item whose file comes from Hydrus (see [`/hydrus`](#hydrus)), or `null` when it has no file anywhere, in which case every file field is `null`. `GET /media`, `GET /media/:id`, collections and rank matchups show loaned items too, while Hydrus is online (see [When Hydrus is offline](#when-hydrus-is-offline)). `GET /media/unmounted` lists items with no file anywhere, leaving out the ones Hydrus had when Mimi last checked.
 
 **Authentication:** every `/media` route needs a token in the `Authorization: Bearer <token>` header in multi-user mode, including `GET /media/:id`, `POST`, `PUT` and `DELETE`. In single-user mode no token is needed. Image files (`/<directory name>/...`) and `/thumbnails` stay open, because `<img>` tags can't send a token. A missing, malformed, invalid or expired token gets `401`.
 
@@ -579,6 +579,17 @@ Links Mimi to a [Hydrus](https://hydrusnetwork.github.io/hydrus/) client through
 ##### Loaned media
 
 Mimi can use files that **only Hydrus has**. The design is in [specs/18-hydrus-loaned-media/spec.md](specs/18-hydrus-loaned-media/spec.md) and [specs/19-hydrus-mirror/spec.md](specs/19-hydrus-mirror/spec.md). A *loaned* item is an ordinary media node whose file comes from Hydrus, so it can be rated, tagged, compared and added to collections like any other. With no connection, loaned items have no file (`fileSource: null`), drop out of `GET /media`, and come back when a connection is made.
+
+###### When Hydrus is offline
+
+Loaned items are only listed while Hydrus is **online**: a connection is saved and Hydrus answered the last time Mimi checked. So `GET /media` never hands out file URLs that answer `502`. The design is in [specs/22-hydrus-availability/spec.md](specs/22-hydrus-availability/spec.md).
+
+- **How Mimi knows.** A heartbeat asks Hydrus (`verify_access_key`, 5 s timeout) every 30 seconds while the server runs. Real traffic counts too: any Hydrus call that can't reach Hydrus, or whose key Hydrus refuses, marks it offline at once, and any call Hydrus answers marks it online. Requests never wait on Hydrus to find out. Hydrus counts as offline from startup until the first check succeeds, a second or two after the database is ready.
+- **What's hidden while offline:** loaned items in `GET /media` and its `total` (`fileSource=hydrus` finds nothing, and `hash=` of a loaned item gives `404`), in tag suggestion counts, and in the rank matchup pool. Affinities and rank scores don't change: they come from stored comparisons, not the pool.
+- **What isn't:** `GET /media/:id` still answers `200` for a loaned item, with its tags and user data but null file fields, so a front end can tell an offline Hydrus from a missing item. Collections keep their loaned items' file fields and previews (cached thumbnails still load; the full file answers `502` until Hydrus is back).
+- **Nothing is written.** Hiding is a filter when reading, so everything comes back the moment Hydrus does. The thumbnail job skips loaned images while Hydrus is offline and runs again when it comes back.
+- **`GET /status`** has `hydrus: { online, checkedAt }` (`checkedAt` is when the flag was last set, ISO 8601), or `hydrus: null` with no connection. It reads the flag, so it answers at once. `GET /hydrus` checks Hydrus live instead, and can take up to 5 s when Hydrus is down.
+- **A failed `PUT /hydrus`** (a wrong key or URL) marks Hydrus offline even though the old connection is still saved. The next heartbeat corrects it.
 
 ###### Mirroring
 

@@ -29,6 +29,7 @@ import { thumbnailFallback } from './routes/thumbnails';
 import { requestBase } from './util/requestURL';
 import { createHydrusClient, HydrusClientFactory } from './service/hydrusClient';
 import { createHydrusSyncJob, HydrusSyncJob } from './service/hydrusSyncJob';
+import { createHydrusAvailability, registerHydrusAvailability, HydrusAvailability } from './service/hydrusAvailability';
 import type { ApiError, ServerStatus } from './api-types/status';
 
 /* GET /status reports it (api-types/status.ts). */
@@ -43,6 +44,7 @@ type AppOptions = {
   thumbnailJob?: ThumbnailJob,
   hydrusClientFactory?: HydrusClientFactory,
   hydrusSync?: HydrusSyncJob,
+  hydrusAvailability?: HydrusAvailability,
 };
 
 /**
@@ -63,8 +65,11 @@ type AppOptions = {
  * - `hydrusClientFactory`: makes Hydrus API clients (service/hydrusClient.ts). Defaults to the real client; tests pass a fake.
  * - `hydrusSync`: the Hydrus sync job (service/hydrusSyncJob.ts). Defaults to a new one; it only runs when POST
  *   /hydrus/sync starts it.
+ * - `hydrusAvailability`: whether Hydrus is online (service/hydrusAvailability.ts). Wraps `hydrusClientFactory`, so
+ *   real traffic updates it, and is registered against `db` once it opens. The caller starts its heartbeat. Defaults
+ *   to one that is never started, so loaned media stay hidden unless a Hydrus call succeeds.
  */
-function createApp({ db, directories, ready, perceptualHashing, thumbnails, thumbnailJob, hydrusClientFactory, hydrusSync }: AppOptions) {
+function createApp({ db, directories, ready, perceptualHashing, thumbnails, thumbnailJob, hydrusClientFactory, hydrusSync, hydrusAvailability }: AppOptions) {
   const validDirectories = directories.filter(directory => {
     if (!isValidDirectoryName(directory.name)) {
       console.error(`Skipping directory "${directory.name}" (${directory.path}): names may only contain letters, digits, - and _`);
@@ -107,7 +112,13 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
   app.locals.perceptualHashing = perceptualHashing;
   app.locals.thumbnails = thumbnails;
   app.locals.thumbnailJob = thumbnailJob;
-  app.locals.hydrusClientFactory = hydrusClientFactory ?? ((settings) => createHydrusClient(settings));
+  // every Hydrus call the routes make reports to the online flag (specs/22-hydrus-availability). The default is never
+  // started, so it stays offline: the caller starts the heartbeat, as it does the other jobs
+  const availability = hydrusAvailability ?? createHydrusAvailability();
+  app.locals.hydrusAvailability = availability;
+  app.locals.hydrusClientFactory = availability.wrapFactory(hydrusClientFactory ?? ((settings) => createHydrusClient(settings)));
+  // services find the flag through the connection they're given (isHydrusOnline in service/fileSource.ts)
+  Promise.resolve(db).then(connection => registerHydrusAvailability(connection, availability), () => {});
   // a sync prunes thumbnails with the rows it removes, and new loaned images get theirs from the thumbnail job after it
   app.locals.hydrusSync = hydrusSync ?? createHydrusSyncJob(db, { thumbnails: thumbnails ?? null, onFinish: () => thumbnailJob?.trigger() });
   // The rejection handler also marks the promise as handled, so a failed startup is never an unhandled rejection

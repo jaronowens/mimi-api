@@ -12,6 +12,7 @@ import { createThumbnailService, ThumbnailService } from '../../service/thumbnai
 import { ThumbnailJob } from '../../service/thumbnailJob';
 import { FIXTURE_TAGS } from '../fixtures/tags';
 import { FakeHydrus } from './fakeHydrus';
+import { createHydrusAvailability } from '../../service/hydrusAvailability';
 import { FIXTURE_USERS } from '../fixtures/users';
 import { FIXTURE_COLLECTIONS, SAME_MEDIA_FILES } from '../fixtures/collections';
 
@@ -74,6 +75,9 @@ const deferred = <T = void>() => {
  * - `thumbnailJob`: a factory for the background thumbnail job to attach. Off by default, like `perceptualHashing`.
  * - `hydrus`: a FakeHydrus (test/helpers/fakeHydrus.ts) the app's Hydrus clients talk to. Without one, Hydrus is unreachable.
  *   The app's sync job is `app.locals.hydrusSync`.
+ * - `hydrusOnline`: whether Hydrus starts online (default true), so loaned media show as they did before
+ *   specs/22-hydrus-availability. No heartbeat runs; the flag is `app.locals.hydrusAvailability`, and real Hydrus calls
+ *   through the app still move it (a call to the default unreachable fake marks it offline).
  * Returns `{ app, db, job, thumbnails, thumbnailJob }`. Close `db` when the suite is done, after `whenIdle()` of each job.
  */
 const createTestApp = async ({
@@ -84,20 +88,25 @@ const createTestApp = async ({
     thumbnails: makeThumbnails = (dir: string) => createThumbnailService({ dir, concurrency: 2 }),
     thumbnailJob: makeThumbnailJob = undefined as ((db, thumbnails: ThumbnailService) => ThumbnailJob) | undefined,
     hydrus = undefined as FakeHydrus | undefined,
+    hydrusOnline = true,
 } = {}) => {
     const db = await createTestDb();
+    const hydrusAvailability = createHydrusAvailability();
+    if (hydrusOnline) {
+        hydrusAvailability.markOnline();
+    }
     const job = perceptualHashing?.(db);
     const thumbnails = makeThumbnails(testThumbnailDir());
     const thumbnailJob = makeThumbnailJob?.(db, thumbnails);
     // without a fake, a test that reaches Hydrus fails fast instead of calling a real one
     const hydrusClientFactory = (hydrus ?? new FakeHydrus({ unreachable: true })).factory();
     if (ready) {
-        const app = withStableHost(createApp({ db, directories, ready, perceptualHashing: job, thumbnails, thumbnailJob, hydrusClientFactory }));
+        const app = withStableHost(createApp({ db, directories, ready, perceptualHashing: job, thumbnails, thumbnailJob, hydrusClientFactory, hydrusAvailability }));
         return { app, db, job, thumbnails, thumbnailJob };
     }
     const startupDone = sync ? startup(db, directories) : Promise.resolve();
     // createApp attaches its handlers before this await, so the status is 'ready' by the time it returns
-    const app = withStableHost(createApp({ db, directories, ready: startupDone, perceptualHashing: job, thumbnails, thumbnailJob, hydrusClientFactory }));
+    const app = withStableHost(createApp({ db, directories, ready: startupDone, perceptualHashing: job, thumbnails, thumbnailJob, hydrusClientFactory, hydrusAvailability }));
     await startupDone;
     return { app, db, job, thumbnails, thumbnailJob };
 }

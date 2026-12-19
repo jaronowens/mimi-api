@@ -6,7 +6,7 @@ import {
 } from '../repository/tags';
 import { mediaExists, markTagsEdited } from '../repository/media';
 import { withTransaction } from '../util/transaction';
-import { isHydrusActive } from './fileSource';
+import { isHydrusOnline } from './fileSource';
 import { normalizeTag, checkNewTagName, assertAllowedTagName } from '../util/tags';
 import { renameTagInSavedSearches } from './savedSearchService';
 import { onTagRenamed, beforeTagMerged, beforeTagDeleted, onMediaTagsChanged } from './rankService';
@@ -74,7 +74,7 @@ const suggestTags = async (db, query: Record<string, unknown>): Promise<TagSugge
         }
     }
     const namespace = parseNamespaceFilter(rawNamespace);
-    const hydrusActive = await isHydrusActive(db);
+    const hydrusActive = await isHydrusOnline(db);
     return suggestTagRows(db, normalizeTag(rawSearch), { namespace, count, hydrusActive });
 }
 

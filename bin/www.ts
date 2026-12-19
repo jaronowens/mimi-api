@@ -13,7 +13,8 @@ import { startup } from '../service/startupService';
 import { createPerceptualHashJob, workerCountFromEnv } from '../service/perceptualHashService';
 import { createThumbnailService } from '../service/thumbnailService';
 import { createThumbnailJob } from '../service/thumbnailJob';
-import { createHydrusClient } from '../service/hydrusClient';
+import { createHydrusClient, HydrusClientFactory } from '../service/hydrusClient';
+import { createHydrusAvailability } from '../service/hydrusAvailability';
 import { databasePathFromEnv, directoriesFileFromEnv, ensureDatabaseFolder, readDirectories } from '../util/config';
 
 const debug = createDebug('mimi-api:server');
@@ -58,13 +59,25 @@ ready.catch(err => {
  */
 
 const thumbnails = createThumbnailService({ dir: process.env.THUMBNAIL_DIR || './db/thumbnails' });
-const thumbnailJob = createThumbnailJob(dbConnection, thumbnails, { hydrusClientFactory: settings => createHydrusClient(settings) });
+
+/**
+ * Whether Hydrus is online (see service/hydrusAvailability.ts): loaned media are only listed while it is. Offline until
+ * the first heartbeat, which runs once the database is ready. When Hydrus comes back, the thumbnail job makes the
+ * loaned thumbnails it skipped while it was gone.
+ */
+
+const hydrusClientFactory: HydrusClientFactory = settings => createHydrusClient(settings);
+const hydrusAvailability = createHydrusAvailability({ onChange: online => { if (online) thumbnailJob.trigger(); } });
+const thumbnailJob = createThumbnailJob(dbConnection, thumbnails, { hydrusClientFactory: hydrusAvailability.wrapFactory(hydrusClientFactory) });
 const perceptualHashing = createPerceptualHashJob(dbConnection, {
   workers: workerCountFromEnv(),
   onIdle: () => thumbnailJob.trigger(),
 });
-ready.then(() => perceptualHashing.trigger(), () => {});
-const app = createApp({ db: dbConnection, directories: directories, ready, perceptualHashing, thumbnails, thumbnailJob });
+ready.then(() => {
+  hydrusAvailability.start(dbConnection, hydrusClientFactory);
+  perceptualHashing.trigger();
+}, () => {});
+const app = createApp({ db: dbConnection, directories: directories, ready, perceptualHashing, thumbnails, thumbnailJob, hydrusClientFactory, hydrusAvailability });
 
 /**
  * Get port from environment and store in Express.

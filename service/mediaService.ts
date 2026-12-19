@@ -17,7 +17,7 @@ import { parseJsonStringArray, parseMediaSearch, INCLUDE_PARAMS, DEFAULT_COUNT }
 import { setMediaTags } from "./tagService";
 import { Directory } from "./startupService";
 import { previewURL } from "./thumbnailSettings";
-import { resolveFile, isHydrusActive } from "./fileSource";
+import { resolveFile, hasHydrusConnection, isHydrusOnline } from "./fileSource";
 import { getUserMedia } from "./userMediaService";
 import { getAppMediaDataForApps } from "../repository/apps";
 import { isBlacklisted } from "../repository/deletedMedia";
@@ -90,7 +90,7 @@ const searchMediaNodes = async (db, user: CurrentUser, rawQuery: Record<string, 
     if (includes.rank || search.sort === 'rank') {
         await ensureFresh(db, user);
     }
-    const hydrusActive = await isHydrusActive(db);
+    const hydrusActive = await isHydrusOnline(db);
     const options = { userID: user.id, withUserColumns: includes.user, withRank: includes.rank, hydrusActive, offset };
     const rows = await getMedia(db, search, options);
     const total = rows.length < search.count && (rows.length > 0 || offset === 0)
@@ -116,7 +116,7 @@ const searchMediaNodes = async (db, user: CurrentUser, rawQuery: Record<string, 
     return { total, items: nodes };
 }
 
-/* Whether the Media row with `hash` has a file under the file-source rule: mounted, or in Hydrus with a connection. */
+/* Whether the Media row with `hash` has a file under the file-source rule: mounted, or in Hydrus while it's online. */
 const hasFile = async (db, hash: string, hydrusActive: boolean): Promise<boolean> => {
     const media = await getMediaByHash(db, hash);
     if (!media) {
@@ -130,11 +130,13 @@ const hasFile = async (db, hash: string, hydrusActive: boolean): Promise<boolean
 
 /**
  * The nodes for `ids`, in the order given, each with its file from the file-source rule. An id with no Media row is
- * skipped. One lookup per chunk of ids, so collections of any size stay cheap.
+ * skipped. One lookup per chunk of ids, so collections of any size stay cheap. `rule` says when loaned files count:
+ * while Hydrus is online (the default), or whenever a connection is saved, which is what collections use
+ * (specs/22-hydrus-availability).
  */
-const getMediaNodesByIds = async (db, ids: number[]): Promise<MediaNode[]> => {
+const getMediaNodesByIds = async (db, ids: number[], { rule = 'online' }: { rule?: 'online' | 'connected' } = {}): Promise<MediaNode[]> => {
     const rows = await getMediaRowsByIds(db, ids);
-    const hydrusActive = await isHydrusActive(db);
+    const hydrusActive = rule === 'online' ? await isHydrusOnline(db) : await hasHydrusConnection(db);
     const byID = new Map<number, MediaNode>(
         rows.map(row => [row.id, toNode(row, hydrusActive)])
     );
@@ -166,8 +168,9 @@ const getMediaDetail = async (db, user: CurrentUser | null, id: number, rawQuery
     const hydrus = syncedAt === null ? null : { syncedAt };
     let detail: MediaDetail;
     if (!row.isMounted) {
-        // a loaned row (specs/18-hydrus-loaned-media) still has no local files
-        detail = { ...toNode(row, await isHydrusActive(db)), isMounted: false, files: [], hydrus };
+        // a loaned row (specs/18-hydrus-loaned-media) still has no local files. While Hydrus is offline it still answers,
+        // with null file fields: never a 404, so the front end can tell a missing item from an offline Hydrus
+        detail = { ...toNode(row, await isHydrusOnline(db)), isMounted: false, files: [], hydrus };
     } else {
         // each file's preview uses its own imageHash, which getLocalNodesForMedia selects only for this
         const files: MediaFile[] = (await getLocalNodesForMedia(db, id)).map(file => ({

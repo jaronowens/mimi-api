@@ -3,6 +3,7 @@
  * Hydrus's services, and starting syncs. The linked user acts as the admin: once a connection exists, only they can
  * change it, delete it, list services or sync.
  */
+import { hydrusAvailabilityFor, STATUS_TIMEOUT_MS } from './hydrusAvailability';
 import createError from 'http-errors';
 import { CurrentUser } from '../entity/user';
 import {
@@ -22,7 +23,6 @@ const DEFAULT_URL: string = 'http://localhost:45869';
 /* `my tags` has this key in every Hydrus. */
 const MY_TAGS_KEY: string = '6c6f63616c2074616773';
 /* GET /hydrus checks the connection live; it shouldn't hang on a Hydrus that's gone. */
-const STATUS_TIMEOUT_MS: number = 5000;
 const BODY_KEYS = ['url', 'accessKey', 'userID', 'tagServices', 'pushTagService', 'ratingService', 'reactionService', 'importDirectory', 'mirrorDomains'];
 const SYNC_KEYS = ['dryRun', 'media'];
 
@@ -288,6 +288,7 @@ const deleteConnection = async (db, job: HydrusSyncJob, user: CurrentUser): Prom
         await deleteAllHydrusRecords(db);
         await deleteHydrusConnection(db);
     });
+    hydrusAvailabilityFor(db)?.markOffline('the Hydrus connection was removed');
 }
 
 /* GET /hydrus/services: Hydrus's services, for choosing settings. */

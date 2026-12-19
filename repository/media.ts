@@ -133,7 +133,8 @@ const FILE_NAME: string = `CASE WHEN Media.isMounted = 1 THEN Local.name ELSE Me
 
 /*
  * Whether a Media row has a file under the file-source rule (specs/18-hydrus-loaned-media, specs/19-hydrus-mirror):
- * mounted, or loaned and in Hydrus while a connection exists. Binds one parameter, 1 when Hydrus is connected, else 0.
+ * mounted, or loaned and in Hydrus while Hydrus is online (specs/22-hydrus-availability). Binds one parameter, 1 when
+ * Hydrus is online, else 0.
  * Needs HydrusFiles joined as `hf`. Shared with the tag suggestion counts (repository/tags.ts, specs/21-tag-suggestions)
  * so a suggestion's count is what GET /media finds.
  */
@@ -144,15 +145,15 @@ type MediaQueryOptions = {
     userID?: number;
     withUserColumns?: boolean;
     withRank?: boolean;
-    // whether a Hydrus connection exists: without one, loaned rows have no file, so they never match
+    // whether Hydrus is online (isHydrusOnline in service/fileSource.ts): if not, loaned rows have no file, so never match
     hydrusActive?: boolean;
     offset?: number;
 };
 
 /*
  * The FROM, WHERE and their parameters shared by getMedia and countMedia, for `search`. Rows match when they have a file
- * under the file-source rule: mounted, or loaned (HydrusFiles.inHydrus = 1) while a connection exists
- * (specs/19-hydrus-mirror). `joinUser` adds the caller's UserMedia row as `um`.
+ * under the file-source rule: mounted, or loaned (HydrusFiles.inHydrus = 1) while Hydrus is online
+ * (specs/19-hydrus-mirror, specs/22-hydrus-availability). `joinUser` adds the caller's UserMedia row as `um`.
  */
 const mediaQueryParts = (search: MediaSearch, joinUser: boolean, userID: number | undefined, hydrusActive: boolean) => {
     const active = hydrusActive ? 1 : 0;

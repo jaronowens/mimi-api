@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import { getMediaNeedingThumbnail } from '../repository/media';
 import { getHydrusConnection } from '../repository/hydrus';
+import { isHydrusOnline } from './fileSource';
 import { HydrusClientFactory } from './hydrusClient';
 import { hydrusFileLoader } from './hydrusFilesService';
 import { IDLE_STATUS, JobStatus } from './jobStatus';
@@ -21,8 +22,8 @@ type ThumbnailJobOptions = {
     /* Called after each pass, with the number of thumbnails it needed to make. For tests. */
     onPassEnd?: (handled: number) => void,
     /*
-     * Makes Hydrus clients, so the job also covers loaned images while a connection exists (specs/19-hydrus-mirror).
-     * Without it the job covers local files only.
+     * Makes Hydrus clients, so the job also covers loaned images while Hydrus is online (specs/19-hydrus-mirror,
+     * specs/22-hydrus-availability). Without it the job covers local files only.
      */
     hydrusClientFactory?: HydrusClientFactory,
 };
@@ -42,7 +43,7 @@ const exists = async (file: string): Promise<boolean> => {
 
 /**
  * The background job that warms the thumbnail cache (specs/10-thumbnails). Each pass looks up the Media rows that could
- * have a thumbnail (mounted ones, and loaned images while a Hydrus connection exists: specs/19-hydrus-mirror), checks
+ * have a thumbnail (mounted ones, and loaned images while Hydrus is online: specs/19-hydrus-mirror), checks
  * which thumbnail files are missing (the file existing is the record, so deleting the cache folder rebuilds it), and
  * makes those through `thumbnails`, at background priority so requests jump ahead. A loaned image is downloaded whole
  * from Hydrus; one that can't be decoded is skipped until restart, so each pass doesn't download it again.
@@ -59,7 +60,9 @@ const createThumbnailJob = (db, thumbnails: ThumbnailService, { onPassEnd, hydru
     /* Makes every missing thumbnail. Returns how many were missing. */
     const runPass = async (): Promise<number> => {
         const connection = await db;
-        const hydrus = hydrusClientFactory ? await getHydrusConnection(connection) : undefined;
+        // loaned images only while Hydrus is online: offline, each download would just fail. When it comes back,
+        // bin/www.ts triggers a pass for the ones missed
+        const hydrus = hydrusClientFactory && await isHydrusOnline(connection) ? await getHydrusConnection(connection) : undefined;
         const client = hydrus && hydrusClientFactory ? hydrusClientFactory(hydrus) : null;
         const rows = await getMediaNeedingThumbnail(connection, THUMBNAIL_TYPES, UNHASHABLE, { includeLoaned: client !== null });
         const wanted = rows

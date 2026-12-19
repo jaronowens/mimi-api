@@ -17,7 +17,7 @@ import {
 } from '../repository/rank';
 import { getExistingMediaIDs } from '../repository/collections';
 import { getMedia } from '../repository/media';
-import { isHydrusActive } from './fileSource';
+import { isHydrusOnline } from './fileSource';
 import {
     MODEL_VERSION, LOWER_BOUND_Z, EPSILON, ANCHOR_SAMPLE, OPPONENT_SAMPLE, RECENT_MATCHUPS, MATCHUP_TRIES,
     MIN_POOL_TAGS, MAX_EXCLUSIONS, applyComparison, winProbability, meanSigmaSq, withoutShared, normalizePattern,
@@ -289,7 +289,7 @@ const matchupPool = async (db, userID: number, rawQuery: Record<string, unknown>
     delete search.sort;
     delete search.count;
     search.isVideo = false;
-    const ids: number[] = (await getMedia(db, search, { userID, hydrusActive: await isHydrusActive(db) })).map(row => row.id);
+    const ids: number[] = (await getMedia(db, search, { userID, hydrusActive: await isHydrusOnline(db) })).map(row => row.id);
     const tags = await getEligibleTags(db, userID, ids);
     return new Map([...tags].filter(([, tagIDs]) => tagIDs.length >= MIN_POOL_TAGS));
 }
