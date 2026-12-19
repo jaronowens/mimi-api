@@ -1,7 +1,17 @@
 import { Reaction } from './userData';
 
-/* One tag in a GET /media?tags= query: a normalized name, and whether the media must NOT have it. */
+/*
+ * What a tag term matches (specs/20-tag-namespaces): `tag` a tag by its exact name (`creator:owler`), `namespace` any
+ * tag in a namespace (`creator:*`), `subtag` a subtag in any namespace or none (`*:owler`).
+ */
+type TagTermKind = 'tag' | 'namespace' | 'subtag';
+
+/*
+ * One term in a GET /media?tags= query: its kind, the normalized name it matches (for `namespace` and `subtag` terms,
+ * the bare namespace or subtag, without the `:*` or `*:`), and whether the media must NOT match it.
+ */
 interface TagTerm {
+    kind: TagTermKind;
     name: string;
     negated: boolean;
 }
@@ -41,4 +51,4 @@ interface MediaIncludes {
     apps: string[] | '*' | null; // apps=a,b or apps=*; null when not asked for
 }
 
-export { TagTerm, TagQuery, RangeItem, MediaSort, MediaSearch, MediaIncludes };
+export { TagTermKind, TagTerm, TagQuery, RangeItem, MediaSort, MediaSearch, MediaIncludes };

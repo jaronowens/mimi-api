@@ -6,6 +6,7 @@
 import { rate, predictWin } from 'openskill';
 import createError from 'http-errors';
 import { Affinity, ComparisonResult } from '../entity/rank';
+import { normalizeName } from '../util/tags';
 
 // Changing any model constant must bump MODEL_VERSION: every user's affinities are then rebuilt on next use.
 const MODEL_VERSION = 1;
@@ -98,15 +99,19 @@ const isExcluded = (name: string, patterns: string[]): boolean => {
 }
 
 /*
- * A pattern as it's stored: normalized like a tag name (trimmed, whitespace collapsed, lowercase). Throws a 400 for
- * a non-string, an empty pattern, or a leading "-", which a tag name can't have either.
+ * A pattern as it's stored: normalized like a tag name (util/tags.ts normalizeName: trimmed, whitespace collapsed,
+ * lowercase, no whitespace around the first colon, so `creator : ` is `creator:`). Throws a 400 for a non-string, an
+ * empty pattern, or a leading "-", which a tag name can't have either. Matching stays a string prefix (isExcluded), not
+ * the generated namespace column, so `series:nier:` still excludes `series:nier:automata` (specs/20-tag-namespaces).
  */
 const normalizePattern = (raw: unknown): string => {
     if (typeof raw !== 'string') {
         throw createError(400, 'Each pattern must be a string');
     }
-    const pattern = raw.trim().replace(/\s+/g, ' ').toLowerCase();
-    if (pattern === '') {
+    let pattern: string;
+    try {
+        pattern = normalizeName(raw);
+    } catch {
         throw createError(400, 'A pattern can\'t be empty');
     }
     if (pattern.startsWith('-')) {

@@ -116,6 +116,9 @@ describe('rankModel', () => {
             assert.ok(!isExcluded('metadata', patterns));
             // a pattern without ':' is a whole name, never a prefix
             assert.ok(!isExcluded('elf', ['el']));
+            // still a string prefix, not the namespace: colons past the first count (specs/20-tag-namespaces)
+            assert.ok(isExcluded('series:nier:automata', ['series:nier:']));
+            assert.ok(!isExcluded('series:nier (series)', ['series:nier:']));
             // characters that are wildcards in LIKE are plain here
             assert.ok(isExcluded('a_b%', ['a_b%']));
             assert.ok(!isExcluded('axb', ['a_b']));
@@ -126,6 +129,9 @@ describe('rankModel', () => {
         it('normalizes patterns like tag names, and 400s on bad ones', () => {
             assert.equal(normalizePattern('  Source:  '), 'source:');
             assert.equal(normalizePattern('Series:Genshin   Impact'), 'series:genshin impact');
+            // the first-colon rule, as for tag names (specs/20-tag-namespaces)
+            assert.equal(normalizePattern('Creator : '), 'creator:');
+            assert.equal(normalizePattern('series : honkai: star rail'), 'series:honkai: star rail');
             for (const bad of ['', '   ', '-elf', 3, null]) {
                 assert.throws(() => normalizePattern(bad), (err: any) => err.status === 400);
             }

@@ -454,6 +454,16 @@ const onTagRenamed = async (db, oldName: string, newName: string): Promise<void>
 }
 
 /*
+ * Every tag in namespace `oldNamespace` was renamed into `newNamespace` (specs/20-tag-namespaces): the `old:` exclusion
+ * pattern becomes `new:` (dropped where the user already has `new:`). That can exclude tags that weren't excluded
+ * before, so those users rebuild. Each tag's own rename or merge has already run its hook.
+ */
+const onNamespaceRenamed = async (db, oldNamespace: string, newNamespace: string): Promise<void> => {
+    const users = await renameExclusionPattern(db, `${oldNamespace}:`, `${newNamespace}:`);
+    await markStale(db, users, MODEL_VERSION);
+}
+
+/*
  * A tag is about to be merged into another. Call before its links move. Users with a comparison touching either tag
  * are marked stale, and so are users whose exclusions now name the surviving tag. The old tag's affinities go.
  */
@@ -498,6 +508,6 @@ const mergeRankDataForMedia = async (db, fromID: number, toID: number): Promise<
 export {
     ensureFresh, rebuild, recordComparison, listComparisons, undoLatest, listTagAffinities,
     getRankExclusions, putRankExclusions, getMatchup, getAgreement,
-    onTagRenamed, beforeTagMerged, beforeTagDeleted, onMediaDeleted, onMediaTagsChanged, mergeRankDataForMedia, deleteRankDataForUser,
+    onTagRenamed, onNamespaceRenamed, beforeTagMerged, beforeTagDeleted, onMediaDeleted, onMediaTagsChanged, mergeRankDataForMedia, deleteRankDataForUser,
     averageRanks, MatchupOptions,
 };

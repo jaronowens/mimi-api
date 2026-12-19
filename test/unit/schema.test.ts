@@ -24,9 +24,9 @@ describe('migrate', () => {
     beforeEach(async () => { db = await createTestDb(); });
     afterEach(async () => { await db.close(); });
 
-    it('takes an empty database to version 5, stamped with the application id', async () => {
-        assert.equal(CURRENT_VERSION, 5);
-        assert.equal((await db.get('PRAGMA user_version')).user_version, 5);
+    it('takes an empty database to version 6, stamped with the application id', async () => {
+        assert.equal(CURRENT_VERSION, 6);
+        assert.equal((await db.get('PRAGMA user_version')).user_version, 6);
         assert.equal((await db.get('PRAGMA application_id')).application_id, APPLICATION_ID);
     });
 
@@ -73,7 +73,7 @@ describe('migrate', () => {
             'idx_appmediadata_mediaID', 'idx_collections_media_mediaID', 'idx_collections_user_position',
             'idx_comparisons_left', 'idx_comparisons_pair', 'idx_comparisons_right', 'idx_comparisons_user',
             'idx_deletedmedia_deletedAt', 'idx_hydrusfiledomains_service', 'idx_local_directoryPath', 'idx_local_imageHash', 'idx_local_mediaID', 'idx_media_tags_tagID',
-            'idx_savedsearches_user_position', 'idx_tagaffinities_tag',
+            'idx_savedsearches_user_position', 'idx_tagaffinities_tag', 'idx_tags_namespace', 'idx_tags_subtag',
             'idx_usermedia_mediaID', 'idx_usermedia_user_chances', 'idx_usermedia_user_picks', 'idx_usermedia_user_rating',
             'idx_usermedia_user_reaction', 'idx_usermedia_user_views',
         ]);
@@ -250,7 +250,7 @@ describe('migrate', () => {
             const [mediaID] = await insertTestMedia(old, 1);
             await old.run(`INSERT INTO HydrusFiles (mediaID, extension, isVideo, size, inHydrus, seenAt) VALUES (?, 'jpg', 0, 10, 1, 3)`, [mediaID]);
             await migrate(old);
-            assert.equal((await old.get('PRAGMA user_version')).user_version, 5);
+            assert.equal((await old.get('PRAGMA user_version')).user_version, CURRENT_VERSION);
             const file = await old.get('SELECT seenAt, importedAt FROM HydrusFiles WHERE mediaID = ?', [mediaID]);
             assert.deepEqual(file, { seenAt: 3, importedAt: null });
             assert.equal((await old.get('SELECT tagsEditedAt FROM Media WHERE id = ?', [mediaID])).tagsEditedAt, null);
@@ -259,6 +259,90 @@ describe('migrate', () => {
             await assert.rejects(old.run(`INSERT INTO HydrusFileDomains (mediaID, serviceKey) VALUES (?, 'abc')`, [mediaID]), /UNIQUE|PRIMARY/);
             await assert.rejects(old.run(`INSERT INTO HydrusFileDomains (mediaID, serviceKey) VALUES (99999, 'abc')`), /FOREIGN KEY/);
             assert.deepEqual(await old.all('PRAGMA foreign_key_check'), []);
+        } finally {
+            await old.close();
+        }
+    });
+
+    it('migration 6 adds the generated namespace and subtag columns', async () => {
+        const hidden = (await db.all('PRAGMA table_xinfo(Tags)')).map(column => column.name);
+        assert.deepEqual(hidden, ['id', 'name', 'namespace', 'subtag']);
+        const names = ['creator:owler', 'series:nier:automata', ':)', 'owler', '2b (nier:automata) (cosplay)', 'a::'];
+        for (const name of names) {
+            await db.run('INSERT INTO Tags (name) VALUES (?)', [name]);
+        }
+        const rows = await db.all('SELECT name, namespace, subtag FROM Tags ORDER BY id');
+        assert.deepEqual(rows, [
+            { name: 'creator:owler', namespace: 'creator', subtag: 'owler' },
+            { name: 'series:nier:automata', namespace: 'series', subtag: 'nier:automata' },
+            { name: ':)', namespace: null, subtag: ':)' },
+            { name: 'owler', namespace: null, subtag: 'owler' },
+            { name: '2b (nier:automata) (cosplay)', namespace: '2b (nier', subtag: 'automata) (cosplay)' },
+            { name: 'a::', namespace: 'a', subtag: ':' },
+        ]);
+        // a rename updates them, since they're computed from the name
+        await db.run(`UPDATE Tags SET name = 'artist:owler' WHERE name = 'creator:owler'`);
+        assert.deepEqual(await db.get(`SELECT namespace, subtag FROM Tags WHERE name = 'artist:owler'`), { namespace: 'artist', subtag: 'owler' });
+    });
+
+    it('migration 6 renames and merges names with whitespace at the first colon, and everything follows', async () => {
+        const old = await openEmpty();
+        try {
+            await migrateTo(old, 5);
+            const { id: userID } = await insertTestUser(old, 'someone');
+            const [a, b, c] = await insertTestMedia(old, 3);
+            const tag = async (name: string) => (await old.run('INSERT INTO Tags (name) VALUES (?)', [name])).lastID;
+            const spaced = await tag('creator : owler');
+            const plain = await tag('creator:owler');
+            const meta = await tag('meta :x');
+            const inner = await tag('series:honkai: star rail');
+            for (const [mediaID, tagID] of [[a, spaced], [b, spaced], [b, plain], [c, meta], [c, inner]]) {
+                await old.run('INSERT INTO Media_Tags (mediaID, tagID) VALUES (?, ?)', [mediaID, tagID]);
+            }
+            await old.run('INSERT INTO TagAffinities (userID, tagID, mu, sigma, comparisons) VALUES (?, ?, 1, 1, 1)', [userID, spaced]);
+            for (const pattern of ['creator : owler', 'creator:owler', 'series :']) {
+                await old.run('INSERT INTO RankExclusions (userID, pattern) VALUES (?, ?)', [userID, pattern]);
+            }
+            await old.run('INSERT INTO RankState (userID, modelVersion, stale) VALUES (?, 1, 0)', [userID]);
+            const query = { tags: ['-creator : owler', ['meta :x', 'elf']], sort: 'id' };
+            await old.run(`INSERT INTO SavedSearches (userID, name, query, position, createdAt, updatedAt) VALUES (?, 's', ?, 0, 1, 1)`,
+                [userID, JSON.stringify(query)]);
+
+            await migrate(old);
+
+            const tags = await old.all('SELECT id, name FROM Tags ORDER BY id');
+            assert.deepEqual(tags, [
+                { id: plain, name: 'creator:owler' },
+                { id: meta, name: 'meta:x' },
+                { id: inner, name: 'series:honkai: star rail' },
+            ]);
+            const links = await old.all('SELECT mediaID, tagID FROM Media_Tags ORDER BY mediaID, tagID');
+            assert.deepEqual(links, [
+                { mediaID: a, tagID: plain }, { mediaID: b, tagID: plain }, { mediaID: c, tagID: meta }, { mediaID: c, tagID: inner },
+            ]);
+            assert.deepEqual(await old.all('SELECT tagID FROM TagAffinities'), []);
+            const patterns = (await old.all('SELECT pattern FROM RankExclusions ORDER BY pattern')).map(row => row.pattern);
+            assert.deepEqual(patterns, ['creator:owler', 'series:']);
+            const saved = JSON.parse((await old.get('SELECT query FROM SavedSearches')).query);
+            assert.deepEqual(saved, { tags: ['-creator:owler', ['meta:x', 'elf']], sort: 'id' });
+            assert.equal((await old.get('SELECT stale FROM RankState WHERE userID = ?', [userID])).stale, 1);
+            assert.deepEqual(await checkForeignKeys(old), undefined);
+        } finally {
+            await old.close();
+        }
+    });
+
+    it('migration 6 changes no data when no name needs it', async () => {
+        const old = await openEmpty();
+        try {
+            await migrateTo(old, 5);
+            const { id: userID } = await insertTestUser(old, 'someone');
+            await old.run(`INSERT INTO Tags (name) VALUES ('creator:owler'), ('series:honkai: star rail'), (':)')`);
+            await old.run('INSERT INTO RankState (userID, modelVersion, stale) VALUES (?, 1, 0)', [userID]);
+            await migrate(old);
+            const names = (await old.all('SELECT name FROM Tags ORDER BY id')).map(row => row.name);
+            assert.deepEqual(names, ['creator:owler', 'series:honkai: star rail', ':)']);
+            assert.equal((await old.get('SELECT stale FROM RankState')).stale, 0);
         } finally {
             await old.close();
         }

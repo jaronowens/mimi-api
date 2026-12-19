@@ -152,6 +152,47 @@ describe('GET /media search', () => {
     describe('tags', () => {
         const byTags = async (tags: unknown) => ids(await search(`tags=${enc(tags)}`));
 
+        describe('namespace and subtag wildcards (specs/20-tag-namespaces)', () => {
+            const namespaceOf = (tag: string): string | null => tag.indexOf(':') > 0 ? tag.slice(0, tag.indexOf(':')) : null;
+            const subtagOf = (tag: string): string => tag.indexOf(':') > 0 ? tag.slice(tag.indexOf(':') + 1) : tag;
+            const inNamespace = (entry: any, namespace: string) => entry.tags.some(tag => namespaceOf(tag) === namespace);
+            const hasSubtag = (entry: any, subtag: string) => entry.tags.some(tag => subtagOf(tag) === subtag);
+
+            it('"meta:*" returns every item with a meta: tag', async () => {
+                const got = await byTags(['meta:*']);
+                assert.ok(got.length > 0);
+                assert.deepEqual(got, expected(entry => inNamespace(entry, 'meta')));
+            });
+
+            it('"-meta:*" returns every item with no meta: tag', async () => {
+                const got = await byTags(['-meta:*']);
+                assert.deepEqual(got, expected(entry => !inNamespace(entry, 'meta')));
+            });
+
+            it('"*:helltaker" matches the subtag in any namespace; a plain "helltaker" still matches only the exact tag', async () => {
+                assert.deepEqual(await byTags(['*:helltaker']), expected(entry => hasSubtag(entry, 'helltaker')));
+                assert.ok((await byTags(['*:helltaker'])).length > 0);
+                assert.deepEqual(await byTags(['helltaker']), []);
+            });
+
+            it('mixes wildcards with plain tags in an OR group, and ANDs groups', async () => {
+                const got = await byTags([['series:*', 'elf'], '-meta:*']);
+                assert.deepEqual(got, expected(entry =>
+                    (inNamespace(entry, 'series') || hasTag(entry, 'elf')) && !inNamespace(entry, 'meta')));
+                assert.ok(got.length > 0);
+            });
+
+            it('normalizes wildcard terms like names', async () => {
+                assert.deepEqual(await byTags([' Meta : * ']), await byTags(['meta:*']));
+            });
+
+            it('answers 400 for a term that would match every tag', async () => {
+                for (const term of ['*', '*:*', ':*', '-*:*']) {
+                    await request(app).get(`/media?tags=${enc([term])}`).expect(400);
+                }
+            });
+        });
+
         it('["elf"] returns the three variants', async () => {
             const got = await byTags(['elf']);
             assert.deepEqual(got, expected(entry => hasTag(entry, 'elf')));

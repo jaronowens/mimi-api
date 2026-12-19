@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 /* Schema version, stored in PRAGMA user_version. Bump it and add an entry to `migrations` to change the schema. */
-const CURRENT_VERSION: number = 5;
+const CURRENT_VERSION: number = 6;
 
 /*
  * Stored in PRAGMA application_id by migration 1. Databases from before the schema reset (specs/cleanup) don't have it,
@@ -261,7 +261,84 @@ const migrations: Record<number, (db) => Promise<void>> = {
             PRIMARY KEY (mediaID, serviceKey))`);
         await db.run('CREATE INDEX idx_hydrusfiledomains_service ON HydrusFileDomains(serviceKey, mediaID)');
     },
+    6: async (db) => {
+        // Tag namespaces (specs/20-tag-namespaces). A tag's namespace is the text before its first colon, when there is
+        // any; its subtag is the rest, or the whole name. Hydrus splits tags the same way. Generated from name, so nothing
+        // writes them; VIRTUAL, since ALTER TABLE can't add a STORED column. NULL namespace: the tag has none.
+        await db.run(`ALTER TABLE Tags ADD COLUMN namespace TEXT GENERATED ALWAYS AS (
+            CASE WHEN instr(name, ':') > 1 THEN substr(name, 1, instr(name, ':') - 1) END) VIRTUAL`);
+        await db.run(`ALTER TABLE Tags ADD COLUMN subtag TEXT GENERATED ALWAYS AS (
+            CASE WHEN instr(name, ':') > 1 THEN substr(name, instr(name, ':') + 1) ELSE name END) VIRTUAL`);
+        await db.run('CREATE INDEX idx_tags_namespace ON Tags(namespace)');
+        await db.run('CREATE INDEX idx_tags_subtag ON Tags(subtag)');
+        await renormalizeFirstColon(db);
+    },
 };
+
+/*
+ * Migration 6's second step: names stored before the first-colon rule (util/tags.ts normalizeName) are brought into
+ * line with it. A frozen copy of the rule, on purpose: a later change to normalizeName mustn't change what this does.
+ * Each changed tag is renamed, or merged into the tag that already has the new name (links move, its affinities go).
+ * Exclusion patterns get the same rule, and saved-search terms follow the renames. If anything changed, every user's
+ * tag ranking rebuilds.
+ */
+const renormalizeFirstColon = async (db) => {
+    const rows: { id: number, name: string }[] = await db.all(`SELECT id, name FROM Tags
+        WHERE instr(name, ':') > 0 AND (substr(name, instr(name, ':') - 1, 1) = ' ' OR substr(name, instr(name, ':') + 1, 1) = ' ')`);
+    const renames = new Map<string, string>();
+    for (const { id, name } of rows) {
+        const newName = name.replace(/^([^:]*?) ?: ?/, '$1:');
+        // the rule's result would be a name a new tag can't have (an empty subtag): leave it for a rename by hand
+        if (newName === name || newName === '' || (newName.endsWith(':') && newName.indexOf(':') === newName.length - 1)) {
+            continue;
+        }
+        const existing = await db.get('SELECT id FROM Tags WHERE name = ?', [newName]);
+        if (existing) {
+            await db.run('INSERT OR IGNORE INTO Media_Tags (mediaID, tagID) SELECT mediaID, ? FROM Media_Tags WHERE tagID = ?',
+                [existing.id, id]);
+            await db.run('DELETE FROM Media_Tags WHERE tagID = ?', [id]);
+            await db.run('DELETE FROM TagAffinities WHERE tagID = ?', [id]);
+            await db.run('DELETE FROM Tags WHERE id = ?', [id]);
+        } else {
+            await db.run('UPDATE Tags SET name = ? WHERE id = ?', [newName, id]);
+        }
+        renames.set(name, newName);
+    }
+    // exclusion patterns follow the same rule, namespace patterns (`creator :`) included, whether or not a tag has them
+    let changed = renames.size > 0;
+    for (const { pattern } of await db.all(`SELECT DISTINCT pattern FROM RankExclusions WHERE instr(pattern, ':') > 0`)) {
+        const newPattern = pattern.replace(/^([^:]*?) ?: ?/, '$1:');
+        if (newPattern !== pattern) {
+            await db.run('INSERT OR IGNORE INTO RankExclusions (userID, pattern) SELECT userID, ? FROM RankExclusions WHERE pattern = ?',
+                [newPattern, pattern]);
+            await db.run('DELETE FROM RankExclusions WHERE pattern = ?', [pattern]);
+            changed = true;
+        }
+    }
+    if (!changed) {
+        return;
+    }
+    // a stored query's tags are an array of strings and one-level arrays of strings, each optionally negated with "-"
+    const rename = (term: unknown) => {
+        if (typeof term !== 'string') {
+            return term;
+        }
+        const negated = term.startsWith('-');
+        const name = negated ? term.slice(1) : term;
+        return renames.has(name) ? `${negated ? '-' : ''}${renames.get(name)}` : term;
+    };
+    for (const { id, query } of await db.all('SELECT id, query FROM SavedSearches')) {
+        const parsed = JSON.parse(query);
+        if (!Array.isArray(parsed.tags)) {
+            continue;
+        }
+        const tags = parsed.tags.map(item => Array.isArray(item) ? item.map(rename) : rename(item));
+        if (JSON.stringify(tags) !== JSON.stringify(parsed.tags)) {
+            await db.run('UPDATE SavedSearches SET query = ? WHERE id = ?', [JSON.stringify({ ...parsed, tags }), id]);
+        }
+    }
+    await db.run('UPDATE RankState SET stale = 1');
+}
 
 /**
  * Per-connection settings. Call it on every new connection, before migrate and outside any transaction (SQLite ignores

@@ -114,6 +114,26 @@ describe('POST /tags/:tagName', () => {
     it('allows a "-" inside a name', async () => {
         await request(app).post('/tags/x-y').expect(201);
     });
+
+    it('answers 400 for an empty subtag or a wildcard form (specs/20-tag-namespaces)', async () => {
+        for (const name of ['creator:', '*', 'creator:*', '*:owler']) {
+            await request(app).post(tagPath(name)).expect(400);
+        }
+    });
+
+    it('removes whitespace around the first colon', async () => {
+        const res = await request(app).post(tagPath('Creator : Owler')).expect(201);
+        assert.equal(res.body.name, 'creator:owler');
+        await request(app).get(tagPath('creator: owler')).expect(200, { name: 'creator:owler', count: 0 });
+    });
+
+    it('still reads, renames and deletes a legacy tag the new rules refuse', async () => {
+        await db.run('INSERT INTO Tags (name) VALUES (?), (?)', ['legacy:', 'old:*']);
+        await request(app).get(tagPath('legacy:')).expect(200, { name: 'legacy:', count: 0 });
+        await request(app).put(tagPath('legacy:')).send({ name: 'legacy:fixed' }).expect(200);
+        await request(app).delete(tagPath('old:*')).expect(204);
+        await request(app).put(tagPath('legacy:fixed')).send({ name: 'back:*' }).expect(400);
+    });
 });
 
 describe('PUT /tags/:tagName', () => {
@@ -203,6 +223,17 @@ describe('PUT /media/:id', () => {
         // removing the link leaves the tag itself, still used by other media
         await request(app).get('/tags/high-resolution').expect(200, { name: 'high-resolution', count: 0 });
         await request(app).get(tagPath('meta:variant')).expect(200, { name: 'meta:variant', count: 2 });
+    });
+
+    it('keeps a legacy tag the new rules refuse, but doesn\'t create one (specs/20-tag-namespaces)', async () => {
+        await db.run('INSERT INTO Tags (name) VALUES (?)', ['legacy:']);
+        const entry = await entryNamed(app, 'Roxanne.webp');
+        const res = await put(entry.id, tagsQuery(['legacy:', 'elf'])).expect(200);
+        assert.deepEqual(res.body.tags, ['elf', 'legacy:']);
+        await put(entry.id, tagsQuery(['brand-new-tag', 'new:'])).expect(400);
+        // the 400 rolled back the tag the request would have made first
+        await request(app).get('/tags/brand-new-tag').expect(404);
+        assert.deepEqual((await request(app).get(`/media/${entry.id}`).expect(200)).body.tags, ['elf', 'legacy:']);
     });
 
     it('removes every tag for []', async () => {

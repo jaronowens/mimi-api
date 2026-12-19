@@ -88,6 +88,14 @@ describe('/rank', () => {
             await call('get', '/rank/matchup?search=abc').expect(400);
         });
 
+        it('draws from a pool filtered by a namespace wildcard (specs/20-tag-namespaces)', async () => {
+            for (let i = 0; i < 10; i++) {
+                const { body } = await call('get', `/rank/matchup?${tagsQuery(['meta:*'])}`).expect(200);
+                assert.ok([body.left, body.right].every(item => item.tags.some(tag => tag.startsWith('meta:'))));
+            }
+            await call('get', `/rank/matchup?${tagsQuery(['nobody:*'])}`).expect(409);
+        });
+
         it('409s when no pair can be made', async () => {
             await call('get', `/rank/matchup?${tagsQuery(['beidou'])}`).expect(409);
             await call('get', '/rank/matchup?isVideo=true').expect(409);

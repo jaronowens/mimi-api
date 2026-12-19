@@ -39,5 +39,5 @@ export interface SavedSearch {
     position: number;
     createdAt: number; // ms since epoch
     updatedAt: number;
-    unknownTags?: string[]; // tags in the query that no longer exist
+    unknownTags?: string[]; // terms in the query that match no tag (a tag that no longer exists, an unused ns:* or *:sub)
 }

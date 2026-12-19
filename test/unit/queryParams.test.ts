@@ -15,24 +15,43 @@ const is400 = (err: any) => {
 
 describe('parseTagQuery', () => {
     it('turns a bare string into a group of one', () => {
-        assert.deepEqual(parseTagQuery('["elf"]'), [[{ name: 'elf', negated: false }]]);
+        assert.deepEqual(parseTagQuery('["elf"]'), [[{ kind: 'tag', name: 'elf', negated: false }]]);
     });
 
     it('keeps the AND of items and the OR inside groups', () => {
         assert.deepEqual(parseTagQuery('["a",["b","-c"]]'), [
-            [{ name: 'a', negated: false }],
-            [{ name: 'b', negated: false }, { name: 'c', negated: true }],
+            [{ kind: 'tag', name: 'a', negated: false }],
+            [{ kind: 'tag', name: 'b', negated: false }, { kind: 'tag', name: 'c', negated: true }],
         ]);
     });
 
     it('negates inside an OR group', () => {
         assert.deepEqual(parseTagQuery('[["sfw","-elf"]]'), [[
-            { name: 'sfw', negated: false }, { name: 'elf', negated: true },
+            { kind: 'tag', name: 'sfw', negated: false }, { kind: 'tag', name: 'elf', negated: true },
         ]]);
     });
 
     it('trims, normalizes and lowercases terms', () => {
-        assert.deepEqual(parseTagQuery('["  - Series:  Helltaker "]'), [[{ name: 'series: helltaker', negated: true }]]);
+        assert.deepEqual(parseTagQuery('["  - Series:  Helltaker "]'), [[{ kind: 'tag', name: 'series:helltaker', negated: true }]]);
+    });
+
+    it('parses namespace and subtag wildcards (specs/20-tag-namespaces)', () => {
+        assert.deepEqual(parseTagQuery('["creator:*",["-Creator : *","*:owler"," - * : Nier:Automata"]]'), [
+            [{ kind: 'namespace', name: 'creator', negated: false }],
+            [
+                { kind: 'namespace', name: 'creator', negated: true },
+                { kind: 'subtag', name: 'owler', negated: false },
+                { kind: 'subtag', name: 'nier:automata', negated: true },
+            ],
+        ]);
+    });
+
+    it('keeps exact namespaced tags and a "*" elsewhere in a name as exact tags', () => {
+        assert.deepEqual(parseTagQuery('["creator:owler","a*b","x:*y"]'), [
+            [{ kind: 'tag', name: 'creator:owler', negated: false }],
+            [{ kind: 'tag', name: 'a*b', negated: false }],
+            [{ kind: 'tag', name: 'x:*y', negated: false }],
+        ]);
     });
 
     it('returns an empty query for []', () => {
@@ -59,6 +78,13 @@ describe('parseTagQuery', () => {
         ['an empty string', '[""]'],
         ['a double dash', '["--x"]'],
         ['a double dash in a group', '[["a","--x"]]'],
+        ['a lone wildcard', '["*"]'],
+        ['a wildcard on both sides', '["*:*"]'],
+        ['an empty namespace wildcard', '[":*"]'],
+        ['a negated wildcard on both sides', '["-*:*"]'],
+        ['both wildcard forms at once', '["*:x:*"]'],
+        ['a namespace wildcard whose namespace has a colon', '["a:b:*"]'],
+        ['an empty subtag wildcard', '["*:"]'],
         ['101 terms', JSON.stringify(Array.from({ length: 101 }, (_, i) => `t${i}`))],
         ['101 terms across groups', JSON.stringify([Array.from({ length: 60 }, (_, i) => `a${i}`), Array.from({ length: 41 }, (_, i) => `b${i}`)])],
     ];
@@ -86,7 +112,7 @@ describe('parseMediaSearch', () => {
                 extensions: ['png'],
                 isVideo: false,
                 hash: HEX,
-                tags: [[{ name: 'elf', negated: false }]],
+                tags: [[{ kind: 'tag', name: 'elf', negated: false }]],
                 count: 5,
             }
         );
@@ -355,6 +381,12 @@ describe('serializeMediaSearch and savedQueryToRaw', () => {
         assert.deepEqual(serializeMediaSearch(again), saved);
         return saved;
     };
+
+    it('round-trips wildcard terms (specs/20-tag-namespaces)', () => {
+        roundTrip({ tags: '["creator:*",["-*:owler","Creator : Owler"]]' });
+        assert.deepEqual(serializeMediaSearch(parseFilters({ tags: '["creator : *",["-* : owler","x"]]' })).tags,
+            ['creator:*', ['-*:owler', 'x']]);
+    });
 
     it('serializes an empty search to {}', () => {
         assert.deepEqual(serializeMediaSearch({}), {});

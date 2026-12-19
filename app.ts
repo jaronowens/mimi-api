@@ -12,6 +12,7 @@ import externalRouter from './routes/external';
 import mediaRouter from './routes/media';
 import statusRouter from './routes/status';
 import tagsRouter from './routes/tags';
+import namespacesRouter from './routes/namespaces';
 import userRouter from './routes/user';
 import userMediaRouter from './routes/userMedia';
 import userAppsRouter from './routes/userApps';
@@ -52,7 +53,7 @@ type AppOptions = {
  *   so a request that arrives before the connection is open waits for it, and gets a 500 if opening failed.
  * - `directories`: the `{ name, path }` entries to serve files from, as in directories.json.
  * - `ready`: settles when startup sync finishes: resolves once the database is ready, rejects if startup fails.
- *   Until then `/collection`, `/media`, `/tags`, `/user`, `/apps`, `/search` and `/rank` and `/hydrus` answer 503 (see routes/middleware.ts), and `GET /status` reports the state.
+ *   Until then `/collection`, `/media`, `/tags`, `/namespaces`, `/user`, `/apps`, `/search` and `/rank` and `/hydrus` answer 503 (see routes/middleware.ts), and `GET /status` reports the state.
  * - `perceptualHashing`: the background perceptual hash job (service/perceptualHashService.ts), if there is one.
  *   `GET /status` reports its progress and `POST /media` triggers it for new images. The caller starts it.
  * - `thumbnails`: the thumbnail cache (service/thumbnailService.ts). `/thumbnails` serves its folder, and makes a
@@ -133,6 +134,7 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
   app.use('/media', requireDatabase, mediaRouter);
   app.use('/status', statusRouter);
   app.use('/tags', requireDatabase, tagsRouter);
+  app.use('/namespaces', requireDatabase, namespacesRouter);
   // /user/media and /user/apps come before /user so its routes can't shadow them
   app.use('/user/media', requireDatabase, userMediaRouter);
   app.use('/user/apps', requireDatabase, userAppsRouter);

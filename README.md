@@ -70,6 +70,8 @@ Delete the scratch database file (and its `-wal` and `-shm` files) to start it f
 | `/media` | DELETE | Deletes up to 500 media nodes in one go (`{ "media": [ids] }`). Returns `{ deleted, notFound }`. |
 | `/media/deleted` | GET | Lists deleted media (the blacklist), newest first, with what each item was and any of its files still on disk. |
 | `/media/deleted/:hash` | DELETE | Restores a deleted hash. Files with that hash get a new media node, with no tags or user data. |
+| `/namespaces` | GET | Lists every tag namespace in use, with how many tags it has and how many media items have one of them. |
+| `/namespaces/:namespace` | PUT | Renames a namespace (`{ "name": "creator" }`): every tag in it is renamed, merging into tags that already exist. |
 | `/user/login` | POST | Exchanges a username and PIN for a 30-day bearer token. No token needed. |
 | `/user` | GET | Returns the current user's username, display name and whether they have a PIN. |
 | `/user` | POST | Signs up a new user. No token needed. Refused with `409` until `default` has a PIN. |
@@ -134,7 +136,7 @@ Delete the scratch database file (and its `-wal` and `-shm` files) to start it f
 | `extension` | One of the supported file types, case-insensitive. `jpg` and `jpeg` match each other. Unsupported types get `400`. |
 | `isVideo`  | `true` for videos, `false` for images. |
 | `hash`      | A sha256 hash, as `<64 hex>` (the form `imageHash` takes) or `sha256:<64 hex>`, case-insensitive. Gets `404` if no media with a file has that hash. |
-| `tags`      | A JSON array, URL-encoded. Items are ANDed; an inner array is an OR group. A leading `-` negates a tag. `[]` applies no tag filter. Up to 100 terms. |
+| `tags`      | A JSON array, URL-encoded. Items are ANDed; an inner array is an OR group. A leading `-` negates a term. `creator:*` matches any tag in a namespace, and `*:owler` matches a subtag in any namespace or none (see [Namespaces](#namespaces)). Any other term is an exact tag. `[]` applies no tag filter. Up to 100 terms. |
 | `fileSource` | `local` for items with a file on disk, `hydrus` for loaned items. |
 | `domain`    | Comma list of Hydrus local file domain keys: only items whose file is in one of them, as recorded at the last sync. Local items Hydrus also has count. Matches nothing without a connection. |
 | `count`     | 1 to 500, default 100: the page size. Applied after sorting. |
@@ -182,6 +184,8 @@ GET /media?tags=["elf",["sfw","-nsfw"]]        (decoded, for reading)
 GET /media?tags=%5B%22elf%22%2C%5B%22sfw%22%2C%22-nsfw%22%5D%5D   (URL-encoded, what you send)
 ```
 
+`["-creator:*"]` finds every item with no `creator:` tag, and `[["*:alfie"]]` finds `alfie`, `character:alfie` and `series:alfie`.
+
 **Note:** `name`, `extension` and `isVideo` only match each item's *representative* file: the lowest-id file with that image hash, whose fields `GET /media` returns. When identical files share one Media node (say `scene-a.png` and `scene-a-copy.png`), searching for the other file's name or extension won't find the item. Which file is the representative depends on the order files were first indexed, so this can differ between machines. Use `GET /media/:id` to see every file behind an item. An option to search across all of an item's files is planned.
 
 ##### Deleting media
@@ -209,7 +213,30 @@ Code that removes media without blacklisting it, such as merging duplicates, cal
 
 Every `/tags` route needs a token in multi-user mode, the same as `/media`. In single-user mode no token is needed.
 
-Tag names can't start with `-`, because a leading `-` means negation in the `tags` parameter of `/media`. Creating or renaming a tag to a name that starts with `-` (through `/tags` or `/media/:id`) gets `400`.
+Tag names are trimmed, have their whitespace collapsed and are lowercased. Whitespace on either side of the first colon is removed, so `Creator : Owler` is `creator:owler`.
+
+A new tag name (through `/tags` or `/media/:id`) gets `400` if it:
+
+- starts with `-`, because a leading `-` means negation in the `tags` parameter of `/media`;
+- ends with its first colon (`creator:`), because that's how a rank exclusion names a namespace;
+- is `*`, ends with `:*` or starts with `*:`, because those are search wildcards.
+
+A tag that already has such a name (from before these rules) can still be read, renamed, deleted and kept on media.
+
+`GET /tags?namespace=creator` lists only the `creator:` tags. `?namespace=` (empty) lists the tags with no namespace.
+
+##### Namespaces
+
+A tag's namespace is the text before its first colon, as in Hydrus: `series:nier:automata` is in `series`, with the subtag `nier:automata`. A tag with no colon, or one that starts with a colon (`:)`), has no namespace. Namespaces aren't stored on their own: one exists while a tag has it.
+
+| Route | Body | Success | Errors |
+| --- | --- | --- | --- |
+| `GET /namespaces` | | `200` array of `{ namespace, tagCount, mediaCount }`, sorted by namespace | `401` |
+| `PUT /namespaces/:namespace` | `{ "name": "<new namespace>" }` | `200 { namespace, renamed, merged }` | `400` bad or unchanged name, `401`, `404` no tag has the namespace |
+
+`mediaCount` counts media items, mounted or not, with at least one tag in the namespace. Renaming a namespace renames each `old:sub` tag to `new:sub` in one transaction, the same way `PUT /tags/:tagName` does: a tag whose new name already exists merges into it, and saved searches and rank data follow. `old:*` terms in saved searches and the `old:` rank exclusion follow too. A new namespace can't be empty, contain `:` or `*`, or start with `-`.
+
+With a Hydrus connection, each renamed tag reaches Hydrus at the item's next sync: the old tag is deleted from every service that has it, and the new one is added to the push service. Renaming a big namespace can mean hundreds of Hydrus edits, so preview it with a dry run (`POST /hydrus/sync` with `{ "dryRun": true }`) first.
 
 #### `/collection`
 
@@ -401,7 +428,7 @@ curl -X PATCH http://localhost:<port>/apps/session/media \
 
 A saved search is a named query, owned by a user, that can be run again later. The route is singular, like `/collection`. Every route needs a token in multi-user mode. A search that belongs to someone else gets `404`, the same as one that doesn't exist.
 
-The query is a JSON object. It takes the same filters as `GET /media` (`name`, `extension`, `isVideo`, `hash`, `tags`, `fileSource`, `domain`, `count`, `reaction`, `rating`, `picks`, `views`, `chances`) plus `sort`. `tags` is a JSON array, and every other value is a string. `include`, `apps` and `offset` aren't allowed in a saved query, because they're request options. A `count` saved before the 500 cap runs as 500. The query is normalized when it's saved, so `jpeg` becomes `jpg`, tag names are cleaned up, and an empty `tags` is dropped. `unknownTags` lists any tags in the query that no longer exist. It's worked out when the search is read, and isn't stored.
+The query is a JSON object. It takes the same filters as `GET /media` (`name`, `extension`, `isVideo`, `hash`, `tags`, `fileSource`, `domain`, `count`, `reaction`, `rating`, `picks`, `views`, `chances`) plus `sort`. `tags` is a JSON array, and every other value is a string. `include`, `apps` and `offset` aren't allowed in a saved query, because they're request options. A `count` saved before the 500 cap runs as 500. The query is normalized when it's saved, so `jpeg` becomes `jpg`, tag names are cleaned up, and an empty `tags` is dropped. `unknownTags` lists any terms in the query that match no tag: a tag that no longer exists, or a `creator:*` or `*:owler` that no tag has. It's worked out when the search is read, and isn't stored.
 
 | Endpoint | Body | Success | Errors |
 | -------- | ---- | ------- | ------ |
@@ -526,7 +553,7 @@ Links Mimi to a [Hydrus](https://hydrusnetwork.github.io/hydrus/) client through
 - `GET /hydrus` and `PUT /hydrus` answer with the settings, `hasAccessKey: true` in place of the key, `state` (`connected`, `unreachable` or `unauthorized`), `hydrusVersion`, `apiVersion` and `missingPermissions`.
 - `ratingService` must be a numerical service with 0 to 5 stars that allows zero; `reactionService` a like/dislike service. Either can be `null` to not sync it. Removing a service from `tagServices` forgets its part of the record, so adding it back later starts with a first sync for it.
 - `media` in `POST /hydrus/sync` limits the sync to those media IDs.
-- The report is `{ dryRun, state, startedAt, finishedAt, error?, totals, items, skippedTags, displayOnlyTags }`. `items` lists only media with a change, a conflict or a skip. `skippedTags` are Hydrus tags Mimi can't hold (such as ones starting with `-`). `displayOnlyTags` counts tags Hydrus shows only through parents, which this version doesn't sync. Only the last report is kept, until the server restarts.
+- The report is `{ dryRun, state, startedAt, finishedAt, error?, totals, items, skippedTags, displayOnlyTags }`. `items` lists only media with a change, a conflict or a skip. `skippedTags` are Hydrus tags Mimi can't hold (such as ones starting with `-`, or the other names a new tag can't have, see [`/tags`](#tags)). `displayOnlyTags` counts tags Hydrus shows only through parents, which this version doesn't sync. Only the last report is kept, until the server restarts.
 - `GET /media/:id` includes `hydrus: { syncedAt }` for a linked item, or `null`.
 - `mirrorDomains` is the local file domains whose files get loaned items (see [Mirroring](#mirroring)): an array of service keys, `null` (the default) for every local file domain, or `[]` for none. A sync fails with "update the connection" if one of them is gone from Hydrus.
 - The report's `totals` include `created` (loaned items made for new files) and `pruned` (items removed, see below). A dry run counts both.

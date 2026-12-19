@@ -48,8 +48,10 @@ const INCLUDES = ['user', 'rank'];
 const RESERVED_APP_IDS = ['core', 'user', 'order'];
 
 /**
- * Parses one tag term: trimmed, a leading `-` means negated, the rest is normalized like a stored tag name.
- * Throws a 400 if nothing is left, or if it still starts with `-` (no stored tag can).
+ * Parses one tag term: trimmed, a leading `-` means negated, the rest is normalized like a stored tag name. Then
+ * (specs/20-tag-namespaces) `ns:*` is a namespace term and `*:sub` a subtag term; anything else is an exact tag.
+ * Throws a 400 if nothing is left, if it still starts with `-` (no stored tag can), for `*`, `*:*` and `:*`, for both
+ * forms at once (`*:x:*`), and for a namespace term whose namespace contains a colon (no tag could be in it).
  */
 const parseTagTerm = (raw: unknown): TagTerm => {
     if (typeof raw !== 'string') {
@@ -66,7 +68,31 @@ const parseTagTerm = (raw: unknown): TagTerm => {
     if (name.startsWith('-')) {
         throw createError(400, `tags: a term can't start with "-" after the negation: ${JSON.stringify(raw)}`);
     }
-    return { name, negated };
+    const isNamespace = name.endsWith(':*');
+    const isSubtag = name.startsWith('*:');
+    if (name === '*' || (isNamespace && isSubtag) || name === ':*') {
+        throw createError(400, `tags: ${JSON.stringify(raw)} matches every tag; leave it out instead`);
+    }
+    if (isNamespace) {
+        const namespace = name.slice(0, -2);
+        if (namespace.includes(':')) {
+            throw createError(400, `tags: a namespace can't contain ":": ${JSON.stringify(raw)}`);
+        }
+        return { kind: 'namespace', name: namespace, negated };
+    }
+    if (isSubtag) {
+        if (name === '*:') {
+            throw createError(400, `tags: a subtag wildcard needs a subtag: ${JSON.stringify(raw)}`);
+        }
+        return { kind: 'subtag', name: name.slice(2), negated };
+    }
+    return { kind: 'tag', name, negated };
+}
+
+/* A term as written in a query: `-`, then the name, `ns:*` or `*:sub`. The inverse of parseTagTerm. */
+const termString = (term: TagTerm): string => {
+    const body = term.kind === 'namespace' ? `${term.name}:*` : term.kind === 'subtag' ? `*:${term.name}` : term.name;
+    return `${term.negated ? '-' : ''}${body}`;
 }
 
 /**
@@ -404,7 +430,7 @@ const serializeMediaSearch = (search: MediaSearch): SavedQuery => {
     }
     if (search.tags !== undefined) {
         query.tags = search.tags.map(group => {
-            const terms = group.map(term => `${term.negated ? '-' : ''}${term.name}`);
+            const terms = group.map(termString);
             return terms.length === 1 ? terms[0] : terms;
         });
     }
@@ -461,6 +487,7 @@ export {
     DEFAULT_COUNT,
     parseJsonStringArray,
     parseTagQuery,
+    termString,
     parseMediaSearch,
     serializeMediaSearch,
     savedQueryToRaw,

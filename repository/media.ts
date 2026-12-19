@@ -80,10 +80,13 @@ const refreshMediaSources = async (db) => {
 /* Escapes LIKE's wildcards (and the escape character itself) so the input matches literally. Use with ESCAPE '\'. */
 const escapeLike = (value: string): string => value.replace(/[\\%_]/g, '\\$&');
 
-/* One tag term as an (NOT) EXISTS over the Media row's tags. The tag name is bound by the caller. */
+/* The Tags column each kind of term matches on (specs/20-tag-namespaces): all three are indexed. */
+const TERM_COLUMNS: Record<TagTerm['kind'], string> = { tag: 'Tags.name', namespace: 'Tags.namespace', subtag: 'Tags.subtag' };
+
+/* One tag term as an (NOT) EXISTS over the Media row's tags. The term's name is bound by the caller. */
 const tagTermClause = (term: TagTerm): string => `${term.negated ? 'NOT ' : ''}EXISTS (
             SELECT 1 FROM Media_Tags JOIN Tags ON Tags.id = Media_Tags.tagID
-            WHERE Media_Tags.mediaID = Media.id AND Tags.name = ?)`;
+            WHERE Media_Tags.mediaID = Media.id AND ${TERM_COLUMNS[term.kind]} = ?)`;
 
 /* A rating, picks, views or chances filter as one clause over `column`, which is already COALESCEd where a missing row counts as 0. */
 const rangeClause = (column: string, item: { min: number, max: number | null }, params: unknown[]): string => {

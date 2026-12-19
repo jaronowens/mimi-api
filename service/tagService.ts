@@ -1,21 +1,14 @@
 import createError from 'http-errors';
 import { TagDetail, TagRef } from '../entity/tag';
 import {
-    getAllTagNames, getTagByName, countMediaForTag, insertTag, renameTag, deleteTag, moveTagLinks,
+    getTagNames, getTagByName, countMediaForTag, insertTag, renameTag, deleteTag, moveTagLinks,
     getTagIDsForMedia, linkTag, unlinkTag, TagRow,
 } from '../repository/tags';
 import { mediaExists, markTagsEdited } from '../repository/media';
 import { withTransaction } from '../util/transaction';
-import { normalizeTag } from '../util/tags';
+import { normalizeTag, checkNewTagName, assertAllowedTagName } from '../util/tags';
 import { renameTagInSavedSearches } from './savedSearchService';
 import { onTagRenamed, beforeTagMerged, beforeTagDeleted, onMediaTagsChanged } from './rankService';
-
-/* Throws a 400 for a (normalized) name a new tag can't have: a leading "-" would read as negation in tag searches. */
-const assertAllowedTagName = (name: string): void => {
-    if (name.startsWith('-')) {
-        throw createError(400, 'A tag can\'t start with "-"');
-    }
-}
 
 /* Where a tag can be fetched. Relative, like the routes themselves. */
 const tagURL = (name: string): string => `/tags/${encodeURIComponent(name)}`;
@@ -37,7 +30,19 @@ const findOrCreateTagID = async (db, name: string): Promise<number> => {
     return tag ? tag.id : insertTag(db, name);
 }
 
-const listTags = async (db): Promise<string[]> => getAllTagNames(db);
+/*
+ * Every tag name, sorted. With `rawNamespace` (GET /tags?namespace=, specs/20-tag-namespaces), only the tags in that
+ * namespace, normalized like a name; an empty string gives the tags with no namespace. Anything but one string is a 400.
+ */
+const listTags = async (db, rawNamespace?: unknown): Promise<string[]> => {
+    if (rawNamespace === undefined) {
+        return getTagNames(db);
+    }
+    if (typeof rawNamespace !== 'string') {
+        throw createError(400, 'namespace must be a single string');
+    }
+    return getTagNames(db, { namespace: rawNamespace.trim() === '' ? null : normalizeTag(rawNamespace) });
+}
 
 const getTagDetail = async (db, rawName: unknown): Promise<TagDetail> => {
     const tag = await findTag(db, normalizeTag(rawName));
@@ -72,23 +77,32 @@ const renameOrMergeTag = async (db, rawName: unknown, rawNewName: unknown): Prom
     const newName = normalizeTag(rawNewName);
     assertAllowedTagName(newName);
     return withTransaction(db, async () => {
-        const tag = await findTag(db, name);
-        if (newName !== tag.name) {
-            const existing = await getTagByName(db, newName);
-            if (existing) {
-                // before the links move: it finds the users whose comparisons involve either tag
-                await beforeTagMerged(db, tag.id, tag.name, existing.id, newName);
-                await moveTagLinks(db, tag.id, existing.id);
-                await deleteTag(db, tag.id);
-            } else {
-                await renameTag(db, tag.id, newName);
-                await onTagRenamed(db, tag.name, newName);
-            }
-            // in the same transaction, so saved searches never name a tag that the rename or merge removed
-            await renameTagInSavedSearches(db, tag.name, newName);
-        }
+        await renameOrMergeInTransaction(db, await findTag(db, name), newName);
         return tagRef(newName);
     });
+}
+
+/**
+ * renameOrMergeTag's work, inside the caller's transaction (it's also the namespace rename's, once per tag).
+ * `newName` must already be normalized and allowed. Says what happened.
+ */
+const renameOrMergeInTransaction = async (db, tag: TagRow, newName: string): Promise<'renamed' | 'merged' | 'unchanged'> => {
+    if (newName === tag.name) {
+        return 'unchanged';
+    }
+    const existing = await getTagByName(db, newName);
+    if (existing) {
+        // before the links move: it finds the users whose comparisons involve either tag
+        await beforeTagMerged(db, tag.id, tag.name, existing.id, newName);
+        await moveTagLinks(db, tag.id, existing.id);
+        await deleteTag(db, tag.id);
+    } else {
+        await renameTag(db, tag.id, newName);
+        await onTagRenamed(db, tag.name, newName);
+    }
+    // in the same transaction, so saved searches never name a tag that the rename or merge removed
+    await renameTagInSavedSearches(db, tag.name, newName);
+    return existing ? 'merged' : 'renamed';
 }
 
 /* Deletes a tag and unlinks every Media row from it. Users whose tag ranking involved it rebuild on next use. */
@@ -108,9 +122,14 @@ const removeTag = async (db, rawName: unknown): Promise<void> => {
  */
 const setMediaTags = async (db, mediaID: number, rawNames: unknown[]): Promise<void> => {
     const names = [...new Set(rawNames.map(normalizeTag))];
-    // before the transaction, so a bad name can't leave earlier names created
-    names.forEach(assertAllowedTagName);
     await withTransaction(db, async () => {
+        // a name a new tag can't have is still fine if the tag already exists (a legacy name, specs/20-tag-namespaces).
+        // Checked inside the transaction, so a throw rolls back any tags created for earlier names
+        for (const name of names) {
+            if (checkNewTagName(name) !== null && !(await getTagByName(db, name))) {
+                assertAllowedTagName(name);
+            }
+        }
         // an edit to this one item's tags keeps a mirrored row (specs/19-hydrus-mirror). Only here: the sync and the
         // bulk tag routes also change tags, and neither counts
         if (await setMediaTagsInTransaction(db, mediaID, names)) {
@@ -152,4 +171,4 @@ const setMediaTagsInTransaction = async (db, mediaID: number, names: string[]): 
     return changed;
 }
 
-export { tagURL, listTags, getTagDetail, createTag, renameOrMergeTag, removeTag, setMediaTags, setMediaTagsInTransaction, assertAllowedTagName };
+export { tagURL, listTags, getTagDetail, createTag, renameOrMergeTag, renameOrMergeInTransaction, removeTag, setMediaTags, setMediaTagsInTransaction };

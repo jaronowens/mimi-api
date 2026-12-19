@@ -1,14 +1,53 @@
 /*
  * Tags and their links to Media rows (specs/09-tags). Names are stored already normalized (see normalizeTag in
- * service/tagService.ts). None of these open a transaction: the caller runs writes inside withTransaction.
+ * util/tags.ts). None of these open a transaction: the caller runs writes inside withTransaction.
  */
 
 type TagRow = { id: number, name: string };
 
-const getAllTagNames = async (db): Promise<string[]> => {
-    const rows = await db.all('SELECT name FROM Tags ORDER BY name');
+/*
+ * Tag names, sorted. With `namespace`, only that namespace's tags; `namespace: null` gives the tags with no namespace
+ * (specs/20-tag-namespaces). Tags.namespace and Tags.subtag are generated from the name (migration 6).
+ */
+const getTagNames = async (db, filter: { namespace?: string | null } = {}): Promise<string[]> => {
+    let rows;
+    if (filter.namespace === undefined) {
+        rows = await db.all('SELECT name FROM Tags ORDER BY name');
+    } else if (filter.namespace === null) {
+        rows = await db.all('SELECT name FROM Tags WHERE namespace IS NULL ORDER BY name');
+    } else {
+        rows = await db.all('SELECT name FROM Tags WHERE namespace = ? ORDER BY name', [filter.namespace]);
+    }
     return rows.map(row => row.name);
 }
+
+type NamespacedTagRow = { id: number, name: string, subtag: string };
+
+/* The tags in a namespace, by name. */
+const getTagsInNamespace = async (db, namespace: string): Promise<NamespacedTagRow[]> => {
+    return db.all('SELECT id, name, subtag FROM Tags WHERE namespace = ? ORDER BY name', [namespace]);
+}
+
+/* Every namespace in use, sorted, with how many tags it has and how many media items (mounted or not) have one of them. */
+const listNamespaces = async (db): Promise<{ namespace: string, tagCount: number, mediaCount: number }[]> => {
+    return db.all(`SELECT t.namespace AS namespace, COUNT(DISTINCT t.id) AS tagCount, COUNT(DISTINCT mt.mediaID) AS mediaCount
+        FROM Tags t LEFT JOIN Media_Tags mt ON mt.tagID = t.id
+        WHERE t.namespace IS NOT NULL
+        GROUP BY t.namespace ORDER BY t.namespace`);
+}
+
+/* Which of `values` some tag has in `column` (namespace or subtag): one query, like getExistingTagNames. */
+const getExistingValues = async (db, column: 'namespace' | 'subtag', values: string[]): Promise<Set<string>> => {
+    if (values.length === 0) {
+        return new Set();
+    }
+    const rows = await db.all(`SELECT DISTINCT ${column} AS value FROM Tags WHERE ${column} IN (${values.map(() => '?').join(', ')})`, values);
+    return new Set(rows.map(row => row.value));
+}
+
+const getExistingNamespaces = (db, namespaces: string[]): Promise<Set<string>> => getExistingValues(db, 'namespace', namespaces);
+
+const getExistingSubtags = (db, subtags: string[]): Promise<Set<string>> => getExistingValues(db, 'subtag', subtags);
 
 const getTagByName = async (db, name: string): Promise<TagRow | undefined> => {
     return db.get('SELECT id, name FROM Tags WHERE name = ?', [name]);
@@ -69,7 +108,12 @@ const unlinkTag = async (db, mediaID: number, tagID: number) => {
 
 export {
     TagRow,
-    getAllTagNames,
+    NamespacedTagRow,
+    getTagNames,
+    getTagsInNamespace,
+    listNamespaces,
+    getExistingNamespaces,
+    getExistingSubtags,
     getTagByName,
     getExistingTagNames,
     countMediaForTag,

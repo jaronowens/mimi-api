@@ -5,7 +5,7 @@
  */
 import createError from 'http-errors';
 import { MediaNode } from '../entity/mediaNode';
-import { TagQuery } from '../entity/mediaSearch';
+import { TagQuery, TagTerm } from '../entity/mediaSearch';
 import { CurrentUser } from '../entity/user';
 import { SavedQuery, SavedSearch } from '../entity/userData';
 import {
@@ -13,9 +13,9 @@ import {
     deleteSavedSearchRow, savedSearchNameTaken, getNextSavedSearchPosition, getSavedSearchIDsForUser,
     setSavedSearchPositions, getAllSavedQueriesWithTags, setSavedSearchQuery,
 } from '../repository/savedSearches';
-import { getExistingTagNames } from '../repository/tags';
+import { getExistingTagNames, getExistingNamespaces, getExistingSubtags } from '../repository/tags';
 import { parseBody } from '../util/body';
-import { parseMediaSearch, parseTagQuery, savedQueryToRaw, storedQueryToRaw, serializeMediaSearch } from '../util/queryParams';
+import { parseMediaSearch, parseTagQuery, termString, savedQueryToRaw, storedQueryToRaw, serializeMediaSearch } from '../util/queryParams';
 import { withTransaction } from '../util/transaction';
 import { parseName, parseDescription, parseID } from './collectionService';
 import { searchMediaNodes, Page } from './mediaService';
@@ -45,13 +45,17 @@ const parseQuery = (raw: unknown): SavedQuery => {
     return serializeMediaSearch(search);
 }
 
-/* The distinct tag names a (normalized) saved query mentions, negated ones without the `-`. */
-const queryTagNames = (query: SavedQuery): string[] => {
+/* The distinct terms a (normalized) saved query mentions, negated ones as their positive form. */
+const queryTerms = (query: SavedQuery): TagTerm[] => {
     if (!Array.isArray(query.tags)) {
         return [];
     }
-    const names = parseTagQuery(JSON.stringify(query.tags)).flat().map(term => term.name);
-    return [...new Set(names)];
+    const terms = new Map<string, TagTerm>();
+    for (const term of parseTagQuery(JSON.stringify(query.tags)).flat()) {
+        const positive = { ...term, negated: false };
+        terms.set(termString(positive), positive);
+    }
+    return [...terms.values()];
 }
 
 const toSavedSearch = (row: SavedSearchRow): SavedSearch => ({
@@ -64,12 +68,21 @@ const toSavedSearch = (row: SavedSearchRow): SavedSearch => ({
     updatedAt: row.updatedAt,
 });
 
-/* The search with `unknownTags` added: the query's tags that aren't in Tags (deleted, or never created). One lookup. */
+/*
+ * The search with `unknownTags` added: the query's terms that match no tag, written as in a query without the `-`.
+ * An exact tag that isn't in Tags (deleted, or never created), a `ns:*` whose namespace no tag has, a `*:sub` whose
+ * subtag no tag has (specs/20-tag-namespaces). One lookup per kind.
+ */
 const withUnknownTags = async (db, row: SavedSearchRow): Promise<SavedSearch> => {
     const search = toSavedSearch(row);
-    const names = queryTagNames(search.query);
-    const existing = await getExistingTagNames(db, names);
-    search.unknownTags = names.filter(name => !existing.has(name));
+    const terms = queryTerms(search.query);
+    const namesOf = (kind: TagTerm['kind']) => terms.filter(term => term.kind === kind).map(term => term.name);
+    const existing = {
+        tag: await getExistingTagNames(db, namesOf('tag')),
+        namespace: await getExistingNamespaces(db, namesOf('namespace')),
+        subtag: await getExistingSubtags(db, namesOf('subtag')),
+    };
+    search.unknownTags = terms.filter(term => !existing[term.kind].has(term.name)).map(termString);
     return search;
 }
 
@@ -200,47 +213,63 @@ const mergedSearchQuery = async (db, user: CurrentUser, id: number, rawQuery: Re
 
 /* A stable key for an OR group: its terms in any order give the same key. */
 const groupKey = (group: TagQuery[number]): string => {
-    return JSON.stringify(group.map(term => `${term.negated ? '-' : ''}${term.name}`).sort());
+    return JSON.stringify(group.map(termString).sort());
 }
 
 /**
- * Rewrites every saved search that uses the tag `oldName` (of every user: tags are global) to use `newName`, in plain and
- * negated terms. Terms that become duplicates within an OR group are merged, and so are groups that become identical.
- * `updatedAt` is left alone, since the user didn't edit the search. A merge can leave a contradiction (`a` and `-a`);
- * that's what the merge means, so it stays.
+ * Rewrites the tag terms of every saved search (of every user: tags are global) through `rewrite`, which returns the
+ * term unchanged or its replacement. Terms that become duplicates within an OR group are merged, and so are groups that
+ * become identical. Only searches with a changed term are written. `updatedAt` is left alone, since the user didn't edit
+ * the search. A merge can leave a contradiction (`a` and `-a`); that's what the merge means, so it stays.
  *
- * Doesn't open a transaction: it runs inside the caller's (renameOrMergeTag), so the rename and the rewrite commit together.
+ * Doesn't open a transaction: it runs inside the caller's, so the change and the rewrite commit together.
  */
-const renameTagInSavedSearches = async (db, oldName: string, newName: string): Promise<void> => {
+const rewriteSavedSearchTerms = async (db, rewrite: (term: TagTerm) => TagTerm): Promise<void> => {
     for (const { id, query: json } of await getAllSavedQueriesWithTags(db)) {
         const query: SavedQuery = JSON.parse(json);
         if (!Array.isArray(query.tags)) {
             continue;
         }
         const groups = parseTagQuery(JSON.stringify(query.tags));
-        if (!groups.some(group => group.some(term => term.name === oldName))) {
+        const rewritten = groups.map(group => group.map(rewrite));
+        if (!rewritten.some((group, i) => group.some((term, j) => term !== groups[i][j]))) {
             continue;
         }
         const seenGroups = new Set<string>();
-        const renamed: TagQuery = [];
-        for (const group of groups) {
+        const deduplicated: TagQuery = [];
+        for (const group of rewritten) {
             const seenTerms = new Set<string>();
-            const terms = group
-                .map(term => term.name === oldName ? { ...term, name: newName } : term)
-                .filter(term => {
-                    const key = `${term.negated}:${term.name}`;
-                    return seenTerms.has(key) ? false : !!seenTerms.add(key);
-                });
+            const terms = group.filter(term => {
+                const key = termString(term);
+                return seenTerms.has(key) ? false : !!seenTerms.add(key);
+            });
             const key = groupKey(terms);
             if (!seenGroups.has(key)) {
                 seenGroups.add(key);
-                renamed.push(terms);
+                deduplicated.push(terms);
             }
         }
         // the same serializer as stored queries, so the format stays one
-        const { tags } = serializeMediaSearch({ tags: renamed });
+        const { tags } = serializeMediaSearch({ tags: deduplicated });
         await setSavedSearchQuery(db, id, JSON.stringify({ ...query, tags }));
     }
+}
+
+/**
+ * Rewrites every saved search that uses the tag `oldName` as an exact term, plain or negated, to use `newName`.
+ * Namespace and subtag terms are left alone. Runs inside the caller's transaction (renameOrMergeTag).
+ */
+const renameTagInSavedSearches = async (db, oldName: string, newName: string): Promise<void> => {
+    await rewriteSavedSearchTerms(db, term => term.kind === 'tag' && term.name === oldName ? { ...term, name: newName } : term);
+}
+
+/**
+ * Rewrites every `oldNamespace:*` term, plain or negated, to `newNamespace:*` (specs/20-tag-namespaces). Exact terms in
+ * the namespace are rewritten by the rename of each tag. Runs inside the caller's transaction (renameNamespace).
+ */
+const renameNamespaceInSavedSearches = async (db, oldNamespace: string, newNamespace: string): Promise<void> => {
+    await rewriteSavedSearchTerms(db, term =>
+        term.kind === 'namespace' && term.name === oldNamespace ? { ...term, name: newNamespace } : term);
 }
 
 export {
@@ -253,4 +282,5 @@ export {
     deleteSearch,
     runSearch,
     renameTagInSavedSearches,
+    renameNamespaceInSavedSearches,
 };

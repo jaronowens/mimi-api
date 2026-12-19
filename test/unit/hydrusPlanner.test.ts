@@ -110,6 +110,18 @@ describe('hydrusPlanner', () => {
             assert.deepEqual(plan.hydrusActions, {});
         });
 
+        it('skips Hydrus tags with an empty subtag or a wildcard form (specs/20-tag-namespaces)', () => {
+            const plan = planItem(input(['cat'], { [MY]: ['cat', 'creator:', 'x:*', '*:y'], [DL]: [] }, null));
+            assert.deepEqual(plan.skippedTags.map(skipped => skipped.tag), ['creator:', 'x:*', '*:y']);
+            assert.deepEqual(plan.mimiTags, ['cat']);
+        });
+
+        it('maps spellings that differ only around the first colon to one Mimi tag', () => {
+            const plan = planItem(input(['creator:owler'], { [MY]: ['creator : owler', 'creator:owler'], [DL]: [] }, null));
+            assert.deepEqual(plan.mimiTags, ['creator:owler']);
+            assert.deepEqual(plan.skippedTags, []);
+        });
+
         it('compares in normalized form', () => {
             const plan = planItem(input(['big cat'], { [MY]: ['Big  Cat'], [DL]: [] }, null));
             assert.deepEqual(plan.mimiTags, ['big cat']);

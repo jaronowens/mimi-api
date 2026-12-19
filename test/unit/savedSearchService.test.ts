@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { createTestDb, insertTestUser } from '../helpers';
-import { createSearch, getSearch, renameTagInSavedSearches } from '../../service/savedSearchService';
+import { createSearch, getSearch, renameTagInSavedSearches, renameNamespaceInSavedSearches } from '../../service/savedSearchService';
 import { withTransaction } from '../../util/transaction';
 
 describe('renameTagInSavedSearches', () => {
@@ -132,5 +132,49 @@ describe('renameTagInSavedSearches', () => {
         for (const [i, id] of ids.entries()) {
             assert.deepEqual(await queryOf(i % 2 ? alice : bob, id), { tags: [`t${i}`, 'elves'] });
         }
+    });
+});
+
+describe('saved searches with namespace and subtag terms (specs/20-tag-namespaces)', () => {
+    let db, alice;
+    beforeEach(async () => {
+        db = await createTestDb();
+        alice = await insertTestUser(db, 'alice');
+    });
+    afterEach(async () => { await db.close(); });
+
+    const create = async (name: string, query: Record<string, unknown>): Promise<number> =>
+        (await createSearch(db, alice, { name, query })).id;
+    const queryOf = async (id: number) => (await getSearch(db, alice, id)).query;
+    const renameTag = (from: string, to: string) => withTransaction(db, () => renameTagInSavedSearches(db, from, to));
+    const renameNamespace = (from: string, to: string) => withTransaction(db, () => renameNamespaceInSavedSearches(db, from, to));
+
+    it('stores wildcard terms normalized', async () => {
+        const id = await create('w', { tags: [' Creator : * ', ['-* : Owler', 'x']] });
+        assert.deepEqual(await queryOf(id), { tags: ['creator:*', ['-*:owler', 'x']] });
+    });
+
+    it('a tag rename leaves namespace and subtag terms alone', async () => {
+        const id = await create('w', { tags: ['creator:*', '*:creator', 'creator'] });
+        await renameTag('creator', 'maker');
+        assert.deepEqual(await queryOf(id), { tags: ['creator:*', '*:creator', 'maker'] });
+    });
+
+    it('a namespace rename rewrites namespace terms, plain and negated, and nothing else', async () => {
+        const id = await create('w', { tags: ['artist:*', ['-artist:*', 'artist:owler', '*:artist'], 'artist'] });
+        await renameNamespace('artist', 'creator');
+        assert.deepEqual(await queryOf(id), { tags: ['creator:*', ['-creator:*', 'artist:owler', '*:artist'], 'artist'] });
+    });
+
+    it('a namespace rename onto one already in the search de-duplicates', async () => {
+        const id = await create('w', { tags: ['artist:*', 'creator:*', ['artist:*', 'creator:*', 'x']] });
+        await renameNamespace('artist', 'creator');
+        assert.deepEqual(await queryOf(id), { tags: ['creator:*', ['creator:*', 'x']] });
+    });
+
+    it('unknownTags reports namespace and subtag terms that match no tag', async () => {
+        await db.run(`INSERT INTO Tags (name) VALUES ('creator:owler'), ('elf')`);
+        const id = await create('w', { tags: ['creator:*', '-nobody:*', '*:owler', '*:nothing', 'elf', 'gone', '*:elf'] });
+        assert.deepEqual((await getSearch(db, alice, id)).unknownTags, ['nobody:*', '*:nothing', 'gone']);
     });
 });

@@ -3,7 +3,7 @@
  *
  * Tags compare in Mimi's normalized form. Hydrus's own strings are kept for deletes and for the record.
  */
-import { normalizeTag } from '../util/tags';
+import { normalizeTag, checkNewTagName } from '../util/tags';
 import { Reaction } from '../repository/hydrus';
 import { TagActions } from './hydrusClient';
 
@@ -43,11 +43,11 @@ type Plan = {
     reaction?: FieldPlan<Reaction>;
 };
 
-/* Mimi's form of a Hydrus tag, or null for one Mimi can't hold (normalizeTag rejects it, or it starts with "-"). */
+/* Mimi's form of a Hydrus tag, or null for one Mimi can't hold (normalizeTag rejects it, or checkNewTagName does). */
 const mimiForm = (raw: string): string | null => {
     try {
         const name = normalizeTag(raw);
-        return name.startsWith('-') ? null : name;
+        return checkNewTagName(name) === null ? name : null;
     } catch {
         return null;
     }

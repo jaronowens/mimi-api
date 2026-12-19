@@ -12,10 +12,10 @@ import { listTags, getTagDetail, createTag, renameOrMergeTag, removeTag } from '
 // (Express decodes them) and normalized by the service, so /tags/Elf and /tags/elf are the same tag.
 const router = Router();
 
-/* GET every tag name, sorted. */
+/* GET every tag name, sorted. ?namespace=creator lists only the creator: tags; ?namespace= the tags with no namespace. */
 router.get('/', authenticate, async (req, res) => {
     const db = await req.app.locals.db;
-    res.json(await listTags(db));
+    res.json(await listTags(db, req.query.namespace));
 });
 
 /* GET one tag with the number of media linked to it: { name, count }. */
