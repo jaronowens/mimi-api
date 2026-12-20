@@ -17,7 +17,7 @@ describe('Hydrus file actions', () => {
         beforeEach(async () => {
             fake = new FakeHydrus();
             ({ app, db, thumbnails } = await createTestApp({ hydrus: fake }));
-            await request(app).put('/hydrus').send({ accessKey: KEY }).expect(201);
+            await request(app).put('/api/hydrus').send({ accessKey: KEY }).expect(201);
         });
         afterEach(async () => {
             await app.locals.hydrusSync.whenIdle();
@@ -28,11 +28,11 @@ describe('Hydrus file actions', () => {
         const loan = async (...files: { hash: string, domains?: string[] }[]): Promise<any[]> => {
             files.forEach(({ hash, domains }) => fake.addFile(hash, { domains }));
             await syncHydrus(app);
-            const res = await request(app).get('/hydrus/files?count=500').expect(200);
+            const res = await request(app).get('/api/hydrus/files?count=500').expect(200);
             return files.map(({ hash }) => res.body.items.find(item => item.imageHash === hash));
         };
-        const domains = (body: object) => request(app).post('/hydrus/files/domains').send(body);
-        const trash = (body: object) => request(app).post('/hydrus/files/trash').send(body);
+        const domains = (body: object) => request(app).post('/api/hydrus/files/domains').send(body);
+        const trash = (body: object) => request(app).post('/api/hydrus/files/trash').send(body);
         const statuses = (res) => Object.fromEntries(res.body.results.map(item => [item.id, item.status]));
 
         it('copies into a domain, takes out of one, and moves between them', async () => {
@@ -61,16 +61,16 @@ describe('Hydrus file actions', () => {
 
         it('reports files Hydrus doesn\'t have, and keeps HydrusFiles current', async () => {
             const [a, gone] = await loan({ hash: h(1), domains: [K.repository] }, { hash: h(2), domains: [K.repository] });
-            const [local] = (await request(app).get('/media').expect(200)).body.items;
+            const [local] = (await request(app).get('/api/media').expect(200)).body.items;
             fake.files.get(h(2)).domains = new Set([K.trash]); // trashed in Hydrus itself
             const res = await domains({ media: [a.id, gone.id, local.id, 999999], add: [K.myFiles] }).expect(200);
             assert.deepEqual(statuses(res), { [a.id]: 'done', [gone.id]: 'not in Hydrus', [local.id]: 'not in Hydrus', 999999: 'not in Hydrus' });
             assert.equal((await db.get('SELECT inHydrus FROM HydrusFiles WHERE mediaID = ?', [gone.id])).inHydrus, 0);
-            assert.equal((await request(app).get(`/media/${gone.id}`).expect(200)).body.fileSource, null);
+            assert.equal((await request(app).get(`/api/media/${gone.id}`).expect(200)).body.fileSource, null);
         });
 
         it('works on a local row Hydrus has too', async () => {
-            const [local] = (await request(app).get('/media').expect(200)).body.items;
+            const [local] = (await request(app).get('/api/media').expect(200)).body.items;
             await loan({ hash: local.imageHash, domains: [K.repository] });
             const res = await domains({ media: [local.id], add: [K.myFiles] }).expect(200);
             assert.deepEqual(statuses(res), { [local.id]: 'done' });
@@ -103,26 +103,26 @@ describe('Hydrus file actions', () => {
             const bytes = await sharp({ create: { width: 40, height: 30, channels: 3, background: '#3a6' } }).jpeg().toBuffer();
             const hash = fake.addFileFromBytes(bytes, { mime: 'image/jpeg', domains: [K.repository, K.myFiles] });
             const [b] = await loan({ hash: h(2), domains: [K.repository] });
-            const node = (await request(app).get('/hydrus/files').expect(200)).body.items.find(item => item.imageHash === hash);
-            await request(app).get(`/thumbnails/${hash.slice(0, 2)}/${hash}-900.webp`).expect(200);
+            const node = (await request(app).get('/api/hydrus/files').expect(200)).body.items.find(item => item.imageHash === hash);
+            await request(app).get(`/api/thumbnails/${hash.slice(0, 2)}/${hash}-900.webp`).expect(200);
 
             const res = await trash({ media: [node.id, b.id] }).expect(200);
             assert.deepEqual(statuses(res), { [node.id]: 'deleted', [b.id]: 'deleted' });
             assert.deepEqual(fake.domainsOf(hash), [K.trash]);
             assert.equal(fake.files.get(hash).deleteReason, 'Trashed from Mimi');
             assert.equal(fake.callsTo('deleteFiles')[0].args[1], K.combinedLocal);
-            await request(app).get(`/media/${node.id}`).expect(404);
+            await request(app).get(`/api/media/${node.id}`).expect(404);
             assert.ok(!fs.existsSync(thumbnails.pathFor(hash, 900)));
-            const deleted = (await request(app).get('/media/deleted').expect(200)).body.map(entry => entry.imageHash);
+            const deleted = (await request(app).get('/api/media/deleted').expect(200)).body.map(entry => entry.imageHash);
             assert.ok(deleted.includes(hash) && deleted.includes(h(2)));
             assert.ok(fake.files.has(hash), 'nothing is deleted permanently in Hydrus');
         });
 
         it('trash never touches a local row, and deletes only what Hydrus trashed', async () => {
-            const [local] = (await request(app).get('/media').expect(200)).body.items;
+            const [local] = (await request(app).get('/api/media').expect(200)).body.items;
             const [kept, trashed, gone] = await loan({ hash: local.imageHash }, { hash: h(1) }, { hash: h(2) }).then(async nodes => {
                 await loan({ hash: h(3) });
-                const all = (await request(app).get('/hydrus/files').expect(200)).body.items;
+                const all = (await request(app).get('/api/hydrus/files').expect(200)).body.items;
                 return [nodes[1], nodes[2], all.find(item => item.imageHash === h(3))];
             });
             await db.run('UPDATE HydrusFiles SET inHydrus = 0 WHERE mediaID = ?', [gone.id]);
@@ -138,8 +138,8 @@ describe('Hydrus file actions', () => {
             assert.match(res.body.results[1].reason, /still has/);
             assert.ok(!(fake.callsTo('deleteFiles')[0].args[0] as string[]).includes(local.imageHash), 'a local file is never sent to the trash');
             assert.equal(fake.files.get(h(2)).deleteReason, 'not for me');
-            await request(app).get(`/media/${local.id}`).expect(200);
-            await request(app).get(`/media/${kept.id}`).expect(200);
+            await request(app).get(`/api/media/${local.id}`).expect(200);
+            await request(app).get(`/api/media/${kept.id}`).expect(200);
             assert.ok(fs.existsSync(local.source), 'files on disk are untouched');
         });
 
@@ -148,8 +148,8 @@ describe('Hydrus file actions', () => {
             fake.failNext('deleteFiles', new HydrusRequestError(500, 'busy'));
             const res = await trash({ media: [a.id] }).expect(200);
             assert.equal(res.body.results[0].status, 'failed');
-            await request(app).get(`/media/${a.id}`).expect(200);
-            assert.deepEqual((await request(app).get('/media/deleted').expect(200)).body, []);
+            await request(app).get(`/api/media/${a.id}`).expect(200);
+            assert.deepEqual((await request(app).get('/api/media/deleted').expect(200)).body, []);
         });
 
         it('trash checks its body', async () => {
@@ -166,7 +166,7 @@ describe('Hydrus file actions', () => {
             fake.permissions = [2, 3, 9];
             await domains({ media: [a.id], add: [K.myFiles] }).expect(400, /import and delete files/);
             await trash({ media: [a.id] }).expect(400, /import and delete files/);
-            await request(app).delete('/hydrus').expect(204);
+            await request(app).delete('/api/hydrus').expect(204);
             await domains({ media: [a.id], add: [K.myFiles] }).expect(404);
             await trash({ media: [a.id] }).expect(404);
         });
@@ -179,15 +179,15 @@ describe('Hydrus file actions', () => {
             try {
                 const [linked, other] = Object.keys(tokens);
                 const as = (name: string) => ({ Authorization: bearer(tokens[name]) });
-                await request(app).put('/hydrus').set(as(linked)).send({ accessKey: KEY }).expect(201);
+                await request(app).put('/api/hydrus').set(as(linked)).send({ accessKey: KEY }).expect(201);
                 fake.addFile(h(1), { domains: [K.repository] });
                 await syncHydrus(app, as(linked));
-                const [node] = (await request(app).get('/hydrus/files').set(as(other)).expect(200)).body.items;
-                await request(app).post('/hydrus/files/buy').set(as(other)).send({ media: [node.id] }).expect(400, /importDirectory/);
-                await request(app).post('/hydrus/files/domains').set(as(other)).send({ media: [node.id], add: [K.myFiles] }).expect(403);
-                await request(app).post('/hydrus/files/trash').set(as(other)).send({ media: [node.id] }).expect(403);
-                await request(app).post('/hydrus/files/domains').send({ media: [node.id], add: [K.myFiles] }).expect(401);
-                await request(app).post('/hydrus/files/domains').set(as(linked)).send({ media: [node.id], add: [K.myFiles] }).expect(200);
+                const [node] = (await request(app).get('/api/hydrus/files').set(as(other)).expect(200)).body.items;
+                await request(app).post('/api/hydrus/files/buy').set(as(other)).send({ media: [node.id] }).expect(400, /importDirectory/);
+                await request(app).post('/api/hydrus/files/domains').set(as(other)).send({ media: [node.id], add: [K.myFiles] }).expect(403);
+                await request(app).post('/api/hydrus/files/trash').set(as(other)).send({ media: [node.id] }).expect(403);
+                await request(app).post('/api/hydrus/files/domains').send({ media: [node.id], add: [K.myFiles] }).expect(401);
+                await request(app).post('/api/hydrus/files/domains').set(as(linked)).send({ media: [node.id], add: [K.myFiles] }).expect(200);
                 assert.equal(fake.callsTo('migrateFiles').length, 1);
             } finally {
                 await app.locals.hydrusSync.whenIdle();

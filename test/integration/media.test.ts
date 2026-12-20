@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import request from 'supertest';
-import { createTestApp, insertTagLink, TEST_ORIGIN } from '../helpers';
+import { createTestApp, insertTagLink, TEST_BASE } from '../helpers';
 
 /* Real dimensions of each fixture that can be a representative. Videos have none. */
 const DIMENSIONS = {
@@ -35,7 +35,7 @@ describe('GET /media', () => {
     after(async () => { await db.close(); });
 
     it('returns one entry per distinct image, with its real width and height', async () => {
-        const res = await request(app).get('/media').expect(200).expect('Content-Type', /json/);
+        const res = await request(app).get('/api/media').expect(200).expect('Content-Type', /json/);
 
         // 18 valid fixtures, with scene A's byte-for-byte copy merged into it. The resized copy is its own entry.
         assert.equal(res.body.items.length, 17);
@@ -51,22 +51,22 @@ describe('GET /media', () => {
     });
 
     it('returns exactly the GET /media keys for each entry', async () => {
-        const res = await request(app).get('/media').expect(200);
+        const res = await request(app).get('/api/media').expect(200);
         for (const entry of res.body.items) {
             assert.deepEqual(Object.keys(entry), MEDIA_NODE_KEYS);
         }
     });
 
     it('computes previewURL: a thumbnail for decodable types, the original for the rest', async () => {
-        const res = await request(app).get('/media').expect(200);
+        const res = await request(app).get('/api/media').expect(200);
         // URLs are on the host the request was sent to (pinned for tests: see withStableHost)
-        const origin = TEST_ORIGIN;
+        const base = TEST_BASE;
         const THUMBNAIL_FORM = /^\/thumbnails\/([0-9a-f]{2})\/([0-9a-f]{64})-900\.webp$/;
         for (const entry of res.body.items) {
-            assert.ok(entry.imageURL.startsWith(`${origin}/fixtures/`), entry.imageURL);
-            assert.ok(entry.previewURL.startsWith(`${origin}/`), entry.previewURL);
+            assert.ok(entry.imageURL.startsWith(`${base}/files/fixtures/`), entry.imageURL);
+            assert.ok(entry.previewURL.startsWith(`${base}/`), entry.previewURL);
             if (['jpg', 'jpeg', 'png', 'webp'].includes(entry.extension)) {
-                const match = THUMBNAIL_FORM.exec(entry.previewURL.slice(origin.length));
+                const match = THUMBNAIL_FORM.exec(entry.previewURL.slice(base.length));
                 assert.ok(match, `${entry.name} has a thumbnail previewURL`);
                 assert.equal(match[2], entry.imageHash);
                 assert.equal(match[1], match[2].slice(0, 2));
@@ -79,21 +79,21 @@ describe('GET /media', () => {
     });
 
     it('builds URLs on the host the request was sent to', async () => {
-        const res = await request(app).get('/media').set('Host', '192.168.1.20:3000').expect(200);
+        const res = await request(app).get('/api/media').set('Host', '192.168.1.20:3000').expect(200);
         for (const entry of res.body.items) {
-            assert.ok(entry.imageURL.startsWith('http://192.168.1.20:3000/fixtures/'), entry.imageURL);
-            assert.ok(entry.previewURL.startsWith('http://192.168.1.20:3000/'), entry.previewURL);
+            assert.ok(entry.imageURL.startsWith('http://192.168.1.20:3000/api/files/fixtures/'), entry.imageURL);
+            assert.ok(entry.previewURL.startsWith('http://192.168.1.20:3000/api/'), entry.previewURL);
         }
-        const detail = await request(app).get(`/media/${res.body.items[0].id}`).set('Host', 'icb.local:8080').expect(200);
-        assert.ok(detail.body.imageURL.startsWith('http://icb.local:8080/fixtures/'), detail.body.imageURL);
+        const detail = await request(app).get(`/api/media/${res.body.items[0].id}`).set('Host', 'icb.local:8080').expect(200);
+        assert.ok(detail.body.imageURL.startsWith('http://icb.local:8080/api/files/fixtures/'), detail.body.imageURL);
         for (const file of detail.body.files) {
-            assert.ok(file.imageURL.startsWith('http://icb.local:8080/fixtures/'), file.imageURL);
-            assert.ok(file.previewURL.startsWith('http://icb.local:8080/'), file.previewURL);
+            assert.ok(file.imageURL.startsWith('http://icb.local:8080/api/files/fixtures/'), file.imageURL);
+            assert.ok(file.previewURL.startsWith('http://icb.local:8080/api/'), file.previewURL);
         }
     });
 
     it('serves every previewURL: a webp thumbnail for decodable types, the original for the rest', async () => {
-        const res = await request(app).get('/media').expect(200);
+        const res = await request(app).get('/api/media').expect(200);
         for (const entry of res.body.items) {
             const url = new URL(entry.previewURL).pathname;
             if (['jpg', 'jpeg', 'png', 'webp'].includes(entry.extension)) {
@@ -111,15 +111,15 @@ describe('GET /media', () => {
     });
 
     it('marks videos', async () => {
-        const res = await request(app).get('/media').expect(200);
+        const res = await request(app).get('/api/media').expect(200);
         const videos = res.body.items.filter(entry => entry.isVideo).map(entry => entry.name);
         assert.deepEqual(videos, ['RsniFBN.mp4']);
     });
 
     it('answers isVideo as a boolean, not as SQLite\'s 1/0', async () => {
-        const res = await request(app).get('/media').expect(200);
+        const res = await request(app).get('/api/media').expect(200);
         assert.ok(res.body.items.every(entry => typeof entry.isVideo === 'boolean'));
-        const detail = await request(app).get(`/media/${res.body.items[0].id}`).expect(200);
+        const detail = await request(app).get(`/api/media/${res.body.items[0].id}`).expect(200);
         assert.ok(detail.body.files.every(file => typeof file.isVideo === 'boolean'));
     });
 
@@ -130,7 +130,7 @@ describe('GET /media', () => {
         ['RsniFBN.mp4', 'video/mp4'],
     ]) {
         it(`returns an imageURL the app serves for ${name}`, async () => {
-            const res = await request(app).get('/media').expect(200);
+            const res = await request(app).get('/api/media').expect(200);
             const entry = res.body.items.find(entry => entry.name === name);
             assert.ok(entry, `${name} is in the response`);
             await request(app).get(new URL(entry.imageURL).pathname).expect(200).expect('Content-Type', contentType);
@@ -152,13 +152,13 @@ describe('GET /media/:id and /media/unmounted', () => {
     after(async () => { await db.close(); });
 
     const entryNamed = async (...names: string[]) => {
-        const res = await request(app).get('/media').expect(200);
+        const res = await request(app).get('/api/media').expect(200);
         return res.body.items.find(entry => names.includes(entry.name));
     };
 
     it('returns a duplicate set with every file, representative first', async () => {
         const entry = await entryNamed('scene-a.png', 'scene-a-copy.png');
-        const res = await request(app).get(`/media/${entry.id}`).expect(200).expect('Content-Type', /json/);
+        const res = await request(app).get(`/api/media/${entry.id}`).expect(200).expect('Content-Type', /json/);
         const { isMounted, files, hydrus, ...fields } = res.body;
         assert.deepEqual(fields, entry, 'same fields as the GET /media entry');
         assert.equal(isMounted, true);
@@ -173,9 +173,9 @@ describe('GET /media/:id and /media/unmounted', () => {
     });
 
     it('computes previewURL for each file in GET /media/:id the same way as GET /media', async () => {
-        const list = await request(app).get('/media').expect(200);
+        const list = await request(app).get('/api/media').expect(200);
         for (const entry of list.body.items) {
-            const detail = await request(app).get(`/media/${entry.id}`).expect(200);
+            const detail = await request(app).get(`/api/media/${entry.id}`).expect(200);
             assert.equal(detail.body.previewURL, entry.previewURL, entry.name);
             for (const file of detail.body.files) {
                 const decodable = ['jpg', 'jpeg', 'png', 'webp'].includes(file.extension);
@@ -186,12 +186,12 @@ describe('GET /media/:id and /media/unmounted', () => {
 
     it('returns a single file for media with no duplicates', async () => {
         const entry = await entryNamed('checker-b.jpg');
-        const res = await request(app).get(`/media/${entry.id}`).expect(200);
+        const res = await request(app).get(`/api/media/${entry.id}`).expect(200);
         assert.deepEqual(res.body.files.map(file => file.name), ['checker-b.jpg']);
     });
 
     it('returns unmounted media from the Media row alone', async () => {
-        const res = await request(app).get(`/media/${unmountedID}`).expect(200);
+        const res = await request(app).get(`/api/media/${unmountedID}`).expect(200);
         assert.deepEqual(res.body, {
             id: unmountedID, name: null, width: null, height: null, extension: null, isVideo: null, source: null,
             tags: ['kept-tag'], imageURL: null, imageHash: 'no-such-file', previewURL: null, fileSource: null,
@@ -200,19 +200,19 @@ describe('GET /media/:id and /media/unmounted', () => {
     });
 
     it('answers 404 for an id with no Media row', async () => {
-        const res = await request(app).get('/media/9999').expect(404).expect('Content-Type', /json/);
+        const res = await request(app).get('/api/media/9999').expect(404).expect('Content-Type', /json/);
         assert.match(res.body.error, /9999/);
     });
 
     for (const id of ['abc', '0', '-1', '1.5', '01', '99999999999999999999']) {
         it(`answers 400 for the id "${id}"`, async () => {
-            const res = await request(app).get(`/media/${id}`).expect(400).expect('Content-Type', /json/);
+            const res = await request(app).get(`/api/media/${id}`).expect(400).expect('Content-Type', /json/);
             assert.match(res.body.error, /positive integer/);
         });
     }
 
     it('lists only unmounted media at /media/unmounted', async () => {
-        const res = await request(app).get('/media/unmounted').expect(200);
+        const res = await request(app).get('/api/media/unmounted').expect(200);
         assert.deepEqual(res.body.items.map(entry => [entry.id, entry.isMounted, entry.tags]), [[unmountedID, false, ['kept-tag']]]);
         assert.deepEqual(Object.keys(res.body.items[0]), [...MEDIA_NODE_KEYS, 'isMounted']);
     });
@@ -224,14 +224,14 @@ describe('PUT /media and DELETE /media', () => {
     after(async () => { await db.close(); });
 
     it('answers 404 for PUT /media, which has no id', async () => {
-        const res = await request(app).put('/media').expect(404).expect('Content-Type', /json/);
+        const res = await request(app).put('/api/media').expect(404).expect('Content-Type', /json/);
         assert.match(res.body.error, /Not found/);
     });
 
     it('answers 404 for DELETE /media/:id with no such row, and 400 for DELETE /media with no body', async () => {
-        const one = await request(app).delete('/media/1').expect(404).expect('Content-Type', /json/);
+        const one = await request(app).delete('/api/media/1').expect(404).expect('Content-Type', /json/);
         assert.match(one.body.error, /Media 1 not found/);
-        const many = await request(app).delete('/media').expect(400).expect('Content-Type', /json/);
+        const many = await request(app).delete('/api/media').expect(400).expect('Content-Type', /json/);
         assert.match(many.body.error, /JSON object/);
     });
 });

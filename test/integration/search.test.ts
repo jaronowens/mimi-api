@@ -15,19 +15,19 @@ describe('/search in single-user mode', () => {
     after(async () => { await db.close(); });
 
     it('works without a token, as the default user', async () => {
-        await request(app).get('/search').expect(200, []);
-        const created = await request(app).post('/search').send({ name: 'Pngs', query: { extension: 'png' } }).expect(201);
+        await request(app).get('/api/search').expect(200, []);
+        const created = await request(app).post('/api/search').send({ name: 'Pngs', query: { extension: 'png' } }).expect(201);
         const id = created.body.id;
-        await request(app).get(`/search/${id}`).expect(200);
-        const media = (await request(app).get(`/search/${id}/media`).expect(200)).body.items;
-        assert.deepEqual(media, (await request(app).get('/media?extension=png').expect(200)).body.items);
+        await request(app).get(`/api/search/${id}`).expect(200);
+        const media = (await request(app).get(`/api/search/${id}/media`).expect(200)).body.items;
+        assert.deepEqual(media, (await request(app).get('/api/media?extension=png').expect(200)).body.items);
         assert.ok(media.length > 0);
-        await request(app).put(`/search/${id}`).send({ description: 'edited' }).expect(200);
-        const second = await request(app).post('/search').send({ name: 'Second', query: {} }).expect(201);
-        await request(app).put('/search/order').send({ order: [second.body.id, id] }).expect(204);
-        assert.deepEqual((await request(app).get('/search').expect(200)).body.map(item => item.id), [second.body.id, id]);
-        await request(app).delete(`/search/${id}`).expect(204);
-        await request(app).get(`/search/${id}`).expect(404);
+        await request(app).put(`/api/search/${id}`).send({ description: 'edited' }).expect(200);
+        const second = await request(app).post('/api/search').send({ name: 'Second', query: {} }).expect(201);
+        await request(app).put('/api/search/order').send({ order: [second.body.id, id] }).expect(204);
+        assert.deepEqual((await request(app).get('/api/search').expect(200)).body.map(item => item.id), [second.body.id, id]);
+        await request(app).delete(`/api/search/${id}`).expect(204);
+        await request(app).get(`/api/search/${id}`).expect(404);
         const owner = await db.get('SELECT u.username FROM SavedSearches s JOIN Users u ON u.id = s.userID');
         assert.equal(owner.username, 'default');
     });
@@ -45,10 +45,10 @@ describe('/search in multi-user mode', () => {
         return body === undefined ? test : test.send(body as object);
     };
     const get = (path: string, user: string) => call('get', path, user);
-    const post = (user: string, body?: unknown) => call('post', '/search', user, body);
+    const post = (user: string, body?: unknown) => call('post', '/api/search', user, body);
     const put = (path: string, user: string, body?: unknown) => call('put', path, user, body);
     const del = (path: string, user: string) => call('delete', path, user);
-    const list = async (user: string) => (await get('/search', user).expect(200)).body;
+    const list = async (user: string) => (await get('/api/search', user).expect(200)).body;
     const names = async (user: string) => (await list(user)).map(item => item.name);
     const ids = (entries: any[]) => entries.map(entry => entry.id);
 
@@ -58,27 +58,27 @@ describe('/search in multi-user mode', () => {
         for (const entry of media) {
             const tags = FIXTURE_TAGS[entry.name];
             if (tags) {
-                await put(`/media/${entry.id}?${tagsQuery(tags)}`, U1).expect(200);
+                await put(`/api/media/${entry.id}?${tagsQuery(tags)}`, U1).expect(200);
             }
         }
-        media = (await get('/media', U1).expect(200)).body.items;
+        media = (await get('/api/media', U1).expect(200)).body.items;
     });
     after(async () => { await db.close(); });
 
     describe('without a token', () => {
         it('answers 401 on every route', async () => {
-            await expectUnauthorized(request(app).get('/search'));
-            await expectUnauthorized(request(app).put('/search/order').send({ order: [] }));
-            await expectUnauthorized(request(app).get('/search/1'));
-            await expectUnauthorized(request(app).get('/search/1/media'));
-            await expectUnauthorized(request(app).post('/search').send({ name: 'x', query: {} }));
-            await expectUnauthorized(request(app).put('/search/1').send({ name: 'x' }));
-            await expectUnauthorized(request(app).delete('/search/1'));
+            await expectUnauthorized(request(app).get('/api/search'));
+            await expectUnauthorized(request(app).put('/api/search/order').send({ order: [] }));
+            await expectUnauthorized(request(app).get('/api/search/1'));
+            await expectUnauthorized(request(app).get('/api/search/1/media'));
+            await expectUnauthorized(request(app).post('/api/search').send({ name: 'x', query: {} }));
+            await expectUnauthorized(request(app).put('/api/search/1').send({ name: 'x' }));
+            await expectUnauthorized(request(app).delete('/api/search/1'));
         });
 
         it('answers 401 for an invalid token, and creates nothing', async () => {
-            await expectUnauthorized(request(app).post('/search').set('Authorization', 'Bearer nope').send({ name: 'x', query: {} }));
-            await expectUnauthorized(request(app).get('/search').set('Authorization', 'garbage'));
+            await expectUnauthorized(request(app).post('/api/search').set('Authorization', 'Bearer nope').send({ name: 'x', query: {} }));
+            await expectUnauthorized(request(app).get('/api/search').set('Authorization', 'garbage'));
             assert.equal((await db.get('SELECT COUNT(*) AS n FROM SavedSearches')).n, 0);
         });
     });
@@ -86,7 +86,7 @@ describe('/search in multi-user mode', () => {
     describe('POST /search', () => {
         it('creates a search: 201, Location, every field, at the end of the list', async () => {
             const res = await post(U1, { name: 'Elves', description: 'pointy ears', query: { tags: ['elf'], sort: 'picks' } })
-                .expect(201).expect('Location', /^\/search\/\d+$/);
+                .expect(201).expect('Location', /^\/api\/search\/\d+$/);
             assert.deepEqual(Object.keys(res.body).sort(), [...SEARCH_KEYS, 'unknownTags'].sort());
             assert.equal(res.body.name, 'Elves');
             assert.equal(res.body.description, 'pointy ears');
@@ -95,7 +95,7 @@ describe('/search in multi-user mode', () => {
             assert.deepEqual(res.body.unknownTags, []);
             assert.equal(typeof res.body.createdAt, 'number');
             assert.equal(res.body.updatedAt, res.body.createdAt);
-            assert.equal(res.headers.location, `/search/${res.body.id}`);
+            assert.equal(res.headers.location, `/api/search/${res.body.id}`);
             const second = await post(U1, { name: 'Second', query: {} }).expect(201);
             assert.equal(second.body.position, 1);
             assert.equal(second.body.description, null);
@@ -122,7 +122,7 @@ describe('/search in multi-user mode', () => {
                 picks: '2-5',
             });
             // and what is stored is what is read back
-            assert.deepEqual((await get(`/search/${res.body.id}`, U1).expect(200)).body.query, res.body.query);
+            assert.deepEqual((await get(`/api/search/${res.body.id}`, U1).expect(200)).body.query, res.body.query);
             const row = await db.get('SELECT query FROM SavedSearches WHERE id = ?', [res.body.id]);
             assert.deepEqual(JSON.parse(row.query), res.body.query);
         });
@@ -186,7 +186,7 @@ describe('/search in multi-user mode', () => {
         it('400s on unknown fields, and on a body that is not an object', async () => {
             await post(U1, { name: 'x', query: {}, extra: 1 }).expect(400);
             await post(U1, [{ name: 'x', query: {} }]).expect(400);
-            await request(app).post('/search').set('Authorization', bearer(tokens[U1])).expect(400);
+            await request(app).post('/api/search').set('Authorization', bearer(tokens[U1])).expect(400);
         });
 
         it('409s on a name the user already has, ignoring case, and creates nothing', async () => {
@@ -227,17 +227,17 @@ describe('/search in multi-user mode', () => {
         });
 
         it('reads one search, with unknownTags', async () => {
-            const res = await get(`/search/${created[0].id}`, user).expect(200);
+            const res = await get(`/api/search/${created[0].id}`, user).expect(200);
             assert.deepEqual(Object.keys(res.body).sort(), [...SEARCH_KEYS, 'unknownTags'].sort());
             assert.equal(res.body.name, 'Alpha');
         });
 
         it('404s for a missing one, and 400s for a bad id', async () => {
-            await get('/search/999999', user).expect(404);
-            await get('/search/abc', user).expect(400);
-            await get('/search/0', user).expect(400);
-            await get('/search/1.5', user).expect(400);
-            await get('/search/999999/media', user).expect(404);
+            await get('/api/search/999999', user).expect(404);
+            await get('/api/search/abc', user).expect(400);
+            await get('/api/search/0', user).expect(400);
+            await get('/api/search/1.5', user).expect(400);
+            await get('/api/search/999999/media', user).expect(404);
         });
     });
 
@@ -250,49 +250,49 @@ describe('/search in multi-user mode', () => {
         });
 
         it('changes only the fields given, and moves updatedAt on', async () => {
-            const before = (await get(`/search/${id}`, user).expect(200)).body;
-            const res = await put(`/search/${id}`, user, { description: 'after' }).expect(200);
+            const before = (await get(`/api/search/${id}`, user).expect(200)).body;
+            const res = await put(`/api/search/${id}`, user, { description: 'after' }).expect(200);
             assert.equal(res.body.description, 'after');
             assert.equal(res.body.name, 'To edit');
             assert.deepEqual(res.body.query, before.query);
             assert.equal(res.body.createdAt, before.createdAt);
             assert.ok(res.body.updatedAt > before.updatedAt);
             assert.ok(Array.isArray(res.body.unknownTags));
-            const renamed = await put(`/search/${id}`, user, { name: 'Edited' }).expect(200);
+            const renamed = await put(`/api/search/${id}`, user, { name: 'Edited' }).expect(200);
             assert.equal(renamed.body.name, 'Edited');
             assert.equal(renamed.body.description, 'after');
         });
 
         it('replaces the whole query, normalized', async () => {
-            const res = await put(`/search/${id}`, user, { query: { extension: 'jpeg', sort: 'rating' } }).expect(200);
+            const res = await put(`/api/search/${id}`, user, { query: { extension: 'jpeg', sort: 'rating' } }).expect(200);
             assert.deepEqual(res.body.query, { extension: 'jpg', sort: 'rating' });
         });
 
         it('clears the description with null or ""', async () => {
-            assert.equal((await put(`/search/${id}`, user, { description: null }).expect(200)).body.description, null);
-            await put(`/search/${id}`, user, { description: 'again' }).expect(200);
-            assert.equal((await put(`/search/${id}`, user, { description: '' }).expect(200)).body.description, null);
+            assert.equal((await put(`/api/search/${id}`, user, { description: null }).expect(200)).body.description, null);
+            await put(`/api/search/${id}`, user, { description: 'again' }).expect(200);
+            assert.equal((await put(`/api/search/${id}`, user, { description: '' }).expect(200)).body.description, null);
         });
 
         it('400s on an empty body, unknown fields, and bad values, changing nothing', async () => {
-            const before = (await get(`/search/${id}`, user).expect(200)).body;
-            await put(`/search/${id}`, user, {}).expect(400);
-            await put(`/search/${id}`, user, { other: 1 }).expect(400);
-            await put(`/search/${id}`, user, { name: '' }).expect(400);
-            await put(`/search/${id}`, user, { query: { include: 'user' } }).expect(400);
-            await put(`/search/${id}`, user, { name: 'fine', query: { rating: '9' } }).expect(400);
-            await request(app).put(`/search/${id}`).set('Authorization', bearer(tokens[user])).expect(400);
-            assert.deepEqual((await get(`/search/${id}`, user).expect(200)).body, before);
+            const before = (await get(`/api/search/${id}`, user).expect(200)).body;
+            await put(`/api/search/${id}`, user, {}).expect(400);
+            await put(`/api/search/${id}`, user, { other: 1 }).expect(400);
+            await put(`/api/search/${id}`, user, { name: '' }).expect(400);
+            await put(`/api/search/${id}`, user, { query: { include: 'user' } }).expect(400);
+            await put(`/api/search/${id}`, user, { name: 'fine', query: { rating: '9' } }).expect(400);
+            await request(app).put(`/api/search/${id}`).set('Authorization', bearer(tokens[user])).expect(400);
+            assert.deepEqual((await get(`/api/search/${id}`, user).expect(200)).body, before);
         });
 
         it('409s on another of the user\'s names, ignoring case, but allows the search\'s own name in any case', async () => {
-            await put(`/search/${id}`, user, { name: 'other ONE' }).expect(409);
-            const own = await put(`/search/${id}`, user, { name: 'EDITED' }).expect(200);
+            await put(`/api/search/${id}`, user, { name: 'other ONE' }).expect(409);
+            const own = await put(`/api/search/${id}`, user, { name: 'EDITED' }).expect(200);
             assert.equal(own.body.name, 'EDITED');
         });
 
         it('404s for a missing search', async () => {
-            await put('/search/999999', user, { name: 'x' }).expect(404);
+            await put('/api/search/999999', user, { name: 'x' }).expect(404);
         });
     });
 
@@ -308,28 +308,28 @@ describe('/search in multi-user mode', () => {
 
         it('applies a permutation with 204', async () => {
             const reversed = [...mine].reverse();
-            await put('/search/order', user, { order: reversed }).expect(204);
+            await put('/api/search/order', user, { order: reversed }).expect(204);
             assert.deepEqual(ids(await list(user)), reversed);
             assert.deepEqual((await list(user)).map(item => item.position), reversed.map((_, i) => i));
             mine = reversed;
         });
 
         it('400s on anything but all of the user\'s searches, each once', async () => {
-            await put('/search/order', user, { order: mine.slice(1) }).expect(400);
-            await put('/search/order', user, { order: [...mine, mine[0]] }).expect(400);
-            await put('/search/order', user, { order: [mine[0], mine[0], ...mine.slice(2)] }).expect(400);
-            await put('/search/order', user, { order: [...mine.slice(1), 999999] }).expect(400);
-            await put('/search/order', user, { order: 'x' }).expect(400);
-            await put('/search/order', user, { order: ['a', 'b', 'c'] }).expect(400);
-            await put('/search/order', user, {}).expect(400);
-            await put('/search/order', user, { order: mine, extra: 1 }).expect(400);
+            await put('/api/search/order', user, { order: mine.slice(1) }).expect(400);
+            await put('/api/search/order', user, { order: [...mine, mine[0]] }).expect(400);
+            await put('/api/search/order', user, { order: [mine[0], mine[0], ...mine.slice(2)] }).expect(400);
+            await put('/api/search/order', user, { order: [...mine.slice(1), 999999] }).expect(400);
+            await put('/api/search/order', user, { order: 'x' }).expect(400);
+            await put('/api/search/order', user, { order: ['a', 'b', 'c'] }).expect(400);
+            await put('/api/search/order', user, {}).expect(400);
+            await put('/api/search/order', user, { order: mine, extra: 1 }).expect(400);
             assert.deepEqual(ids(await list(user)), mine);
         });
 
         it('does not accept another user\'s search IDs', async () => {
             const other = (await post(U3, { name: 'Order other', query: {} }).expect(201)).body.id;
-            await put('/search/order', user, { order: [...mine, other] }).expect(400);
-            await put('/search/order', user, { order: [other, ...mine.slice(1)] }).expect(400);
+            await put('/api/search/order', user, { order: [...mine, other] }).expect(400);
+            await put('/api/search/order', user, { order: [other, ...mine.slice(1)] }).expect(400);
             assert.deepEqual(ids(await list(user)), mine);
         });
 
@@ -344,11 +344,11 @@ describe('/search in multi-user mode', () => {
             const user = U3;
             const keep = (await post(user, { name: 'Keep me', query: {} }).expect(201)).body.id;
             const gone = (await post(user, { name: 'Delete me', query: {} }).expect(201)).body.id;
-            await del(`/search/${gone}`, user).expect(204);
-            await get(`/search/${gone}`, user).expect(404);
-            await del(`/search/${gone}`, user).expect(404);
-            await get(`/search/${keep}`, user).expect(200);
-            await del('/search/abc', user).expect(400);
+            await del(`/api/search/${gone}`, user).expect(204);
+            await get(`/api/search/${gone}`, user).expect(404);
+            await del(`/api/search/${gone}`, user).expect(404);
+            await get(`/api/search/${keep}`, user).expect(200);
+            await del('/api/search/abc', user).expect(400);
             // the name can be used again
             await post(user, { name: 'Delete me', query: {} }).expect(201);
         });
@@ -361,11 +361,11 @@ describe('/search in multi-user mode', () => {
         });
 
         it('404s for every route on another user\'s search, and changes nothing', async () => {
-            await get(`/search/${mine}`, U2).expect(404);
-            await get(`/search/${mine}/media`, U2).expect(404);
-            await put(`/search/${mine}`, U2, { name: 'Hijacked' }).expect(404);
-            await del(`/search/${mine}`, U2).expect(404);
-            const got = (await get(`/search/${mine}`, U1).expect(200)).body;
+            await get(`/api/search/${mine}`, U2).expect(404);
+            await get(`/api/search/${mine}/media`, U2).expect(404);
+            await put(`/api/search/${mine}`, U2, { name: 'Hijacked' }).expect(404);
+            await del(`/api/search/${mine}`, U2).expect(404);
+            const got = (await get(`/api/search/${mine}`, U1).expect(200)).body;
             assert.equal(got.name, 'Private');
             assert.equal(got.description, 'secret');
         });
@@ -379,29 +379,29 @@ describe('/search in multi-user mode', () => {
         it('runs a search on the caller\'s own user data, not the owner\'s', async () => {
             // the same query text under two users, with different reactions
             const first = media[0].id;
-            await call('patch', '/user/media', U1, [{ mediaID: first, reaction: 'like' }]).expect(200);
+            await call('patch', '/api/user/media', U1, [{ mediaID: first, reaction: 'like' }]).expect(200);
             const theirs = (await post(U2, { name: 'Likes', query: { reaction: 'like' } }).expect(201)).body.id;
-            assert.deepEqual(ids((await get(`/search/${mine}/media`, U1).expect(200)).body.items), [first]);
-            assert.deepEqual((await get(`/search/${theirs}/media`, U2).expect(200)).body.items, []);
+            assert.deepEqual(ids((await get(`/api/search/${mine}/media`, U1).expect(200)).body.items), [first]);
+            assert.deepEqual((await get(`/api/search/${theirs}/media`, U2).expect(200)).body.items, []);
         });
     });
 
     describe('GET /search/:id/media', () => {
         const user = U1;
         let search: (query: object, name?: string) => Promise<number>;
-        const media_ = (id: number, qs = '', as = user) => get(`/search/${id}/media${qs ? `?${qs}` : ''}`, as).expect(200).then(res => res.body.items);
-        const direct = (qs: string, as = user) => get(`/media${qs ? `?${qs}` : ''}`, as).expect(200).then(res => res.body.items);
+        const media_ = (id: number, qs = '', as = user) => get(`/api/search/${id}/media${qs ? `?${qs}` : ''}`, as).expect(200).then(res => res.body.items);
+        const direct = (qs: string, as = user) => get(`/api/media${qs ? `?${qs}` : ''}`, as).expect(200).then(res => res.body.items);
         let count = 0;
 
         before(async () => {
             search = async (query, name = `Run ${++count}`) => (await post(user, { name, query }).expect(201)).body.id;
             // user data to filter and sort on
-            await call('patch', '/user/media', user, [
+            await call('patch', '/api/user/media', user, [
                 { mediaID: media[0].id, rating: 5, reaction: 'like', inc: { picks: 4, views: 1, chances: 1 } },
                 { mediaID: media[1].id, rating: 3, reaction: 'like', inc: { picks: 9, chances: 12 } },
                 { mediaID: media[2].id, reaction: 'dislike', inc: { views: 6, chances: 3 } },
             ]).expect(200);
-            await call('patch', '/apps/session/media', user, [{ mediaID: media[0].id, set: { seen: true } }]).expect(200);
+            await call('patch', '/api/apps/session/media', user, [{ mediaID: media[0].id, set: { seen: true } }]).expect(200);
         });
 
         it('matches GET /media with the same parameters', async () => {
@@ -443,7 +443,7 @@ describe('/search in multi-user mode', () => {
             assert.deepEqual(await media_(id, `tags=${otherTags}`), await direct(`extension=png&tags=${otherTags}&count=5&reaction=like`));
             assert.deepEqual(await media_(id, 'count=1'), await direct(`extension=png&tags=${encodeURIComponent(JSON.stringify(['claude']))}&count=1&reaction=like`));
             // an override doesn't change the saved search
-            assert.equal((await get(`/search/${id}`, user).expect(200)).body.query.extension, 'png');
+            assert.equal((await get(`/api/search/${id}`, user).expect(200)).body.query.extension, 'png');
         });
 
         it('takes include and apps from the request', async () => {
@@ -459,17 +459,17 @@ describe('/search in multi-user mode', () => {
 
         it('400s on an invalid request parameter, an unknown one, or a repeated one', async () => {
             const id = await search({});
-            await get(`/search/${id}/media?rating=9`, user).expect(400);
-            await get(`/search/${id}/media?colour=red`, user).expect(400);
-            await get(`/search/${id}/media?extension=png&extension=jpg`, user).expect(400);
-            await get(`/search/${id}/media?include=nope`, user).expect(400);
-            await get(`/search/${id}/media?count=`, user).expect(400);
+            await get(`/api/search/${id}/media?rating=9`, user).expect(400);
+            await get(`/api/search/${id}/media?colour=red`, user).expect(400);
+            await get(`/api/search/${id}/media?extension=png&extension=jpg`, user).expect(400);
+            await get(`/api/search/${id}/media?include=nope`, user).expect(400);
+            await get(`/api/search/${id}/media?count=`, user).expect(400);
         });
 
         it('404s for a saved hash that no mounted media has, like GET /media', async () => {
             const id = await search({ hash: HEX });
-            await get(`/media?hash=${HEX}`, user).expect(404);
-            await get(`/search/${id}/media`, user).expect(404);
+            await get(`/api/media?hash=${HEX}`, user).expect(404);
+            await get(`/api/search/${id}/media`, user).expect(404);
         });
     });
 
@@ -485,56 +485,56 @@ describe('/search in multi-user mode', () => {
 
         it('PUT /tags/:name rewrites the saved searches of every user, without touching updatedAt', async () => {
             const before = {
-                rename: (await get(`/search/${rename}`, U1).expect(200)).body,
-                group: (await get(`/search/${group}`, U2).expect(200)).body,
+                rename: (await get(`/api/search/${rename}`, U1).expect(200)).body,
+                group: (await get(`/api/search/${group}`, U2).expect(200)).body,
             };
-            await put('/tags/meta%3Aexif', U1, { name: 'meta:rotated' }).expect(200);
-            const renamed = (await get(`/search/${rename}`, U1).expect(200)).body;
+            await put('/api/tags/meta%3Aexif', U1, { name: 'meta:rotated' }).expect(200);
+            const renamed = (await get(`/api/search/${rename}`, U1).expect(200)).body;
             assert.deepEqual(renamed.query, { tags: ['meta:rotated', 'claude'] });
             assert.equal(renamed.updatedAt, before.rename.updatedAt);
-            assert.deepEqual((await get(`/search/${negated}`, U1).expect(200)).body.query, { tags: ['-meta:rotated'], extension: 'jpg' });
-            const grouped = (await get(`/search/${group}`, U2).expect(200)).body;
+            assert.deepEqual((await get(`/api/search/${negated}`, U1).expect(200)).body.query, { tags: ['-meta:rotated'], extension: 'jpg' });
+            const grouped = (await get(`/api/search/${group}`, U2).expect(200)).body;
             assert.deepEqual(grouped.query, { tags: [['meta:rotated', 'broken'], 'claude'] });
             assert.equal(grouped.updatedAt, before.group.updatedAt);
-            assert.deepEqual((await get(`/search/${other}`, U2).expect(200)).body.query, { tags: ['claude'] });
+            assert.deepEqual((await get(`/api/search/${other}`, U2).expect(200)).body.query, { tags: ['claude'] });
             assert.deepEqual(renamed.unknownTags, []);
         });
 
         it('a renamed tag still finds its media through the search', async () => {
-            const found = await get(`/search/${rename}/media`, U1).expect(200);
-            assert.deepEqual(ids(found.body.items), ids((await get(`/media?tags=${encodeURIComponent(JSON.stringify(['meta:rotated', 'claude']))}`, U1).expect(200)).body.items));
+            const found = await get(`/api/search/${rename}/media`, U1).expect(200);
+            assert.deepEqual(ids(found.body.items), ids((await get(`/api/media?tags=${encodeURIComponent(JSON.stringify(['meta:rotated', 'claude']))}`, U1).expect(200)).body.items));
             assert.ok(found.body.items.length > 0);
         });
 
         it('merging a tag into an existing one rewrites and de-duplicates', async () => {
             const merged = (await post(U3, { name: 'Tag merge', query: { tags: ['animated', 'video', ['video', 'animated', '-claude']] } }).expect(201)).body.id;
-            await put('/tags/video', U3, { name: 'animated' }).expect(200);
-            assert.deepEqual((await get(`/search/${merged}`, U3).expect(200)).body.query, { tags: ['animated', ['animated', '-claude']] });
+            await put('/api/tags/video', U3, { name: 'animated' }).expect(200);
+            assert.deepEqual((await get(`/api/search/${merged}`, U3).expect(200)).body.query, { tags: ['animated', ['animated', '-claude']] });
         });
 
         it('a rename that fails changes no saved search', async () => {
-            const before = (await get(`/search/${other}`, U2).expect(200)).body;
-            await put('/tags/does-not-exist', U1, { name: 'whatever' }).expect(404);
-            await put('/tags/claude', U1, { name: '-bad' }).expect(400);
-            assert.deepEqual((await get(`/search/${other}`, U2).expect(200)).body, before);
+            const before = (await get(`/api/search/${other}`, U2).expect(200)).body;
+            await put('/api/tags/does-not-exist', U1, { name: 'whatever' }).expect(404);
+            await put('/api/tags/claude', U1, { name: '-bad' }).expect(400);
+            assert.deepEqual((await get(`/api/search/${other}`, U2).expect(200)).body, before);
         });
 
         it('DELETE /tags/:name leaves the search alone and lists the tag in unknownTags', async () => {
             const id = (await post(U4, { name: 'Tag unknown', query: { tags: ['potionomics', ['roxanne', '-original'], 'never-existed'], count: '3' } }).expect(201)).body;
             // a tag that never existed is unknown from the start
             assert.deepEqual(id.unknownTags, ['never-existed']);
-            await del('/tags/potionomics', U4).expect(204);
-            await del('/tags/original', U4).expect(204);
-            const after = (await get(`/search/${id.id}`, U4).expect(200)).body;
+            await del('/api/tags/potionomics', U4).expect(204);
+            await del('/api/tags/original', U4).expect(204);
+            const after = (await get(`/api/search/${id.id}`, U4).expect(200)).body;
             assert.deepEqual(after.query, id.query);
             assert.deepEqual([...after.unknownTags].sort(), ['never-existed', 'original', 'potionomics']);
             assert.equal(after.updatedAt, id.updatedAt);
             // the list endpoint doesn't carry it, and running the search still works (it just matches nothing for the missing tag)
             assert.ok(!('unknownTags' in (await list(U4)).find(item => item.id === id.id)));
-            assert.deepEqual((await get(`/search/${id.id}/media`, U4).expect(200)).body.items, []);
+            assert.deepEqual((await get(`/api/search/${id.id}/media`, U4).expect(200)).body.items, []);
             // creating the tag again makes it known again
-            await call('post', '/tags/potionomics', U4).expect(201);
-            assert.deepEqual([...(await get(`/search/${id.id}`, U4).expect(200)).body.unknownTags].sort(), ['never-existed', 'original']);
+            await call('post', '/api/tags/potionomics', U4).expect(201);
+            assert.deepEqual([...(await get(`/api/search/${id.id}`, U4).expect(200)).body.unknownTags].sort(), ['never-existed', 'original']);
         });
 
         it('unknownTags reports each name once, without the negation dash', async () => {
@@ -548,8 +548,8 @@ describe('/search in multi-user mode', () => {
             const ready = deferred();
             const starting = await createTestApp({ ready: ready.promise });
             try {
-                await request(starting.app).get('/search').expect(503);
-                await request(starting.app).post('/search').send({ name: 'x', query: {} }).expect(503);
+                await request(starting.app).get('/api/search').expect(503);
+                await request(starting.app).post('/api/search').send({ name: 'x', query: {} }).expect(503);
             } finally {
                 ready.resolve();
                 await starting.db.close();

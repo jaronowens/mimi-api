@@ -13,25 +13,25 @@ describe('error responses', () => {
         const consoleError = console.error;
         console.error = () => {};
         try {
-            const res = await request(app).get('/media').expect(500).expect('Content-Type', /json/);
+            const res = await request(app).get('/api/media').expect(500).expect('Content-Type', /json/);
             assert.match(res.body.error, /no such table: Local/);
             assert.equal(res.body.stack, undefined, 'no stack trace outside development');
         } finally {
             console.error = consoleError;
         }
-        await request(app).get('/status').expect(200, { database: 'ready', perceptualHashing: { state: 'idle', done: 0, total: 0 }, thumbnails: { state: 'idle', done: 0, total: 0 }, hydrusSync: { state: 'idle', done: 0, total: 0 }, hydrus: null });
-        await request(app).get('/media/unmounted').expect(200, { total: 0, items: [] });
+        await request(app).get('/api/status').expect(200, { database: 'ready', perceptualHashing: { state: 'idle', done: 0, total: 0 }, thumbnails: { state: 'idle', done: 0, total: 0 }, hydrusSync: { state: 'idle', done: 0, total: 0 }, hydrus: null });
+        await request(app).get('/api/media/unmounted').expect(200, { total: 0, items: [] });
     });
 
     it('answers unknown API paths with a 404 JSON error', async () => {
-        for (const path of ['/media/1/nope', '/nope', '/fixtures/missing.jpg']) {
+        for (const path of ['/api/media/1/nope', '/api/nope', '/api', '/api/files/fixtures/missing.jpg']) {
             const res = await request(app).get(path).expect(404).expect('Content-Type', /json/);
             assert.match(res.body.error, /Not found/, path);
         }
     });
 
     it('answers malformed JSON with a 400 JSON error', async () => {
-        const res = await request(app).post('/media').set('Content-Type', 'application/json').send('{"filepath":').expect(400);
+        const res = await request(app).post('/api/media').set('Content-Type', 'application/json').send('{"filepath":').expect(400);
         assert.ok(res.body.error);
     });
 
@@ -41,7 +41,11 @@ describe('error responses', () => {
         assert.match(res.body.stack, /NotFoundError/);
     });
 
-    it('keeps the pug error page for the home page', async () => {
-        await request(app).post('/').expect(404).expect('Content-Type', /html/);
+    it('serves nothing outside /api: the old root paths and / answer a 404 JSON error', async () => {
+        for (const path of ['/', '/nope', '/media', '/status', '/user', '/thumbnails/ab/missing.webp', '/fixtures/missing.jpg', '/stylesheets/style.css']) {
+            const res = await request(app).get(path).expect(404).expect('Content-Type', /json/);
+            assert.match(res.body.error, /Not found/, path);
+        }
+        await request(app).post('/').expect(404).expect('Content-Type', /json/);
     });
 });

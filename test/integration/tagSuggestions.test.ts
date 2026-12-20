@@ -9,7 +9,7 @@ import { FakeHydrus } from '../helpers/fakeHydrus';
 const KEY = 'ab'.repeat(32);
 
 /* GET /tags?search= with the given query string (already encoded where needed). */
-const suggest = (app, query: string, status = 200) => request(app).get(`/tags?${query}`).expect(status);
+const suggest = (app, query: string, status = 200) => request(app).get(`/api/tags?${query}`).expect(status);
 
 /* `search` encoded for a URL. */
 const search = (text: string) => `search=${encodeURIComponent(text)}`;
@@ -31,7 +31,7 @@ const tagAll = async (db, ids: number[], name: string) => {
 
 /* `total` from GET /media for one exact tag. */
 const mediaTotal = async (app, tag: string): Promise<number> =>
-    (await request(app).get(`/media?${tagsQuery([tag])}`).expect(200)).body.total;
+    (await request(app).get(`/api/media?${tagsQuery([tag])}`).expect(200)).body.total;
 
 /* specs/21-tag-suggestions */
 describe('GET /tags?search= (tag suggestions)', () => {
@@ -47,7 +47,7 @@ describe('GET /tags?search= (tag suggestions)', () => {
         await db.close();
     });
 
-    const connect = () => request(app).put('/hydrus').send({ accessKey: KEY }).expect(201);
+    const connect = () => request(app).put('/api/hydrus').send({ accessKey: KEY }).expect(201);
 
     describe('matching', () => {
         it('matches the text anywhere in the name, answering { name, count }', async () => {
@@ -241,8 +241,8 @@ describe('GET /tags?search= (tag suggestions)', () => {
             await tagAll(db, [a], 'elf');
             await tagAll(db, [a], 'creator:owler');
             await db.run(`INSERT INTO Tags (name) VALUES ('unused')`);
-            assert.deepEqual((await request(app).get('/tags').expect(200)).body, ['creator:owler', 'elf', 'unused']);
-            assert.deepEqual((await request(app).get('/tags?namespace=creator').expect(200)).body, ['creator:owler']);
+            assert.deepEqual((await request(app).get('/api/tags').expect(200)).body, ['creator:owler', 'elf', 'unused']);
+            assert.deepEqual((await request(app).get('/api/tags?namespace=creator').expect(200)).body, ['creator:owler']);
         });
     });
 });
@@ -253,6 +253,6 @@ describe('GET /tags?search= in multi-user mode', () => {
     after(async () => { await db.close(); });
 
     it('answers 401 without a token', async () => {
-        await request(app).get('/tags?search=elf').expect(401);
+        await request(app).get('/api/tags?search=elf').expect(401);
     });
 });

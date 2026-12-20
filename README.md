@@ -30,7 +30,7 @@ When a call is made, the API finds image nodes in the database that match the re
 
 All app source is written in Typescript, using `import`/`export`, and compiles to CommonJS Javascript in `/build`, which is what the server runs. The only plain Javascript files are the build helpers in `scripts/`, which Node runs directly before anything is compiled.
 
-Compiled output lives only in `/build`, which is git-ignored and regenerated on every build. Never edit files in `/build`. `views/` and `public/` are copied at build time, so they take effect on the next `npm start`. The directories file is read when the server starts, so a change to it needs only a restart.
+Compiled output lives only in `/build`, which is git-ignored and regenerated on every build. Never edit files in `/build`. The directories file is read when the server starts, so a change to it needs only a restart.
 
 ## Configuration
 
@@ -60,70 +60,73 @@ Delete the scratch database file (and its `-wal` and `-shm` files) to start it f
 ### Endpoints
 
 *This section is a stub and will be expanded upon as more endpoints are added.*
+
+**Everything the API serves is under `/api`** (specs/23-api-route-prefix): every route, the thumbnail cache (`/api/thumbnails/...`), local media files (`/api/files/<directory name>/<file>`) and loaned Hydrus files (`/api/hydrus/files/:hash`). The rest of the origin is left for a front end; anything outside `/api` answers the JSON `404`. Section headings and prose below name routes without the prefix (`GET /media` means `GET /api/media`); the All Endpoints table and the `curl` examples give full paths.
+
 #### All Endpoints:
 
 | Route    | Method | Function                                                                                              |
 | -------- | ------ | ----------------------------------------------------------------------------------------------------- |
-| `/media` | GET    | Returns one page (`{ total, items }`) of the media with a file, local or loaned from Hydrus, filtered by optional query parameters (see below). |
-| `/media` | POST | Adds a file from one of the mounted directories without a restart (`{ "filepath": ... }`). Returns `201` for a new Media node, `200` for a known one, `409` for a file whose media was deleted, and `400` for an unsupported or invalid file. |
-| `/media/:id` | DELETE | Deletes one media node and everything attached to it, and blacklists its hash. Files on disk are untouched. Returns `204`. |
-| `/media` | DELETE | Deletes up to 500 media nodes in one go (`{ "media": [ids] }`). Returns `{ deleted, notFound }`. |
-| `/media/deleted` | GET | Lists deleted media (the blacklist), newest first, with what each item was and any of its files still on disk. |
-| `/media/deleted/:hash` | DELETE | Restores a deleted hash. Files with that hash get a new media node, with no tags or user data. |
-| `/tags` | GET | Lists every tag name, sorted, or one namespace's with `?namespace=`. With `?search=`, answers tag suggestions instead: `[{ name, count }]`, best match first (see [`/tags`](#tags)). |
-| `/namespaces` | GET | Lists every tag namespace in use, with how many tags it has and how many media items have one of them. |
-| `/namespaces/:namespace` | PUT | Renames a namespace (`{ "name": "creator" }`): every tag in it is renamed, merging into tags that already exist. |
-| `/user/login` | POST | Exchanges a username and PIN for a 30-day bearer token. No token needed. |
-| `/user` | GET | Returns the current user's username, display name and whether they have a PIN. |
-| `/user` | POST | Signs up a new user. No token needed. Refused with `409` until `default` has a PIN. |
-| `/user` | PUT | Changes the current user's display name and/or PIN. |
-| `/collection` | GET | Lists the current user's collections, in their order. Accepts `?thumbnails=true`. |
-| `/collection/:id` | GET | Returns one collection. Public collections of other users are visible; private ones give `404`. Accepts `?thumbnails=true`. |
-| `/collection` | POST | Creates a collection owned by the current user. Returns `201`. |
-| `/collection/:id` | PUT | Partially updates a collection the current user owns. Someone else's public collection gives `403`. |
-| `/collection/order` | PUT | Sets the order of the current user's collections. Returns `204`. |
-| `/collection/:id` | DELETE | Deletes a collection the current user owns. Returns `204`. |
-| `/user/media/:mediaID` | GET | Returns the current user's rating, reaction, views, chances and picks for one media node. |
-| `/user/media` | GET | Bulk read of the same data with `?ids=1,2,3`. |
-| `/user/media` | PATCH | Applies a batch of rating, reaction and counter changes. All or nothing. |
-| `/user/apps` | GET | Lists the current user's installed apps, in their order. |
-| `/user/apps/:appID` | PUT | Installs an app or updates its `enabled` flag and `settings`. |
-| `/user/apps/order` | PUT | Sets the order of the current user's installed apps. Returns `204`. |
-| `/user/apps/:appID` | DELETE | Uninstalls an app. Keeps its data unless `?purge=true`. |
-| `/apps/:appID/media/:mediaID` | GET | Returns one app's data object for one media node (`{}` if none). |
-| `/apps/:appID/media` | GET | Bulk read with `?ids=`, or a paged list of all the app's media data. |
-| `/apps/:appID/media` | PATCH | Applies a batch of `set` and `inc` changes to app data. All or nothing. |
-| `/apps/:appID/documents` | GET | Lists document keys, optionally filtered with `?prefix=`. |
-| `/apps/:appID/documents/*key` | GET | Returns one app document. |
-| `/apps/:appID/documents/*key` | PUT | Creates or replaces one app document. |
-| `/apps/:appID/documents/*key` | DELETE | Deletes one app document. Returns `204`. |
-| `/search` | GET | Lists the current user's saved searches, in order. |
-| `/search/:id` | GET | Returns one saved search. |
-| `/search` | POST | Creates a saved search. Returns `201`. |
-| `/search/:id` | PUT | Partially updates a saved search. |
-| `/search/order` | PUT | Sets the order of the current user's saved searches. Returns `204`. |
-| `/search/:id` | DELETE | Deletes a saved search. Returns `204`. |
-| `/search/:id/media` | GET | Runs a saved search. Accepts the same query as `GET /media`, which overrides the saved values. |
-| `/rank/matchup` | GET | Returns two media to compare, chosen to teach the tag ranking the most. |
-| `/rank/comparisons` | POST | Records which of two media the user preferred, or a draw. Returns `201`. |
-| `/rank/comparisons` | GET | Lists the current user's comparisons, newest first. |
-| `/rank/comparisons/latest` | DELETE | Undoes the current user's newest comparison. |
-| `/rank/tags` | GET | Lists the current user's tag affinities. |
-| `/rank/exclusions` | GET | Returns the tags and namespaces the current user leaves out of ranking. |
-| `/rank/exclusions` | PUT | Replaces that list. Returns `204`. |
-| `/rank/rebuild` | POST | Rebuilds the current user's tag affinities from their comparisons. Returns `204`. |
-| `/rank/agreement` | GET | Compares rank scores with the current user's star ratings. |
-| `/hydrus` | GET | Returns the Hydrus connection (never its access key) and whether Hydrus answers. |
-| `/hydrus` | PUT | Creates or changes the Hydrus connection. Returns `201` when created. |
-| `/hydrus` | DELETE | Removes the Hydrus connection and the sync record. Mimi's data stays. Returns `204`. |
-| `/hydrus/services` | GET | Lists Hydrus's services, for choosing settings. |
-| `/hydrus/sync` | POST | Starts a sync of tags and ratings with Hydrus, or a dry run. Returns `202`. |
-| `/hydrus/sync` | GET | Returns the sync job's progress and the last report. |
-| `/hydrus/files` | GET | Searches Hydrus in its own terms and returns the media nodes Mimi has for a page of the matches. |
-| `/hydrus/files/:hash` | GET | Streams a loaned file from Hydrus, with `Range` support. No token needed. |
-| `/hydrus/files/buy` | POST | Copies loaned files into the import directory, making them local. |
-| `/hydrus/files/domains` | POST | Copies files into Hydrus file domains, or takes them out. Linked user only. |
-| `/hydrus/files/trash` | POST | Sends loaned files to Hydrus's trash and deletes them in Mimi. Linked user only. |
+| `/api/media` | GET    | Returns one page (`{ total, items }`) of the media with a file, local or loaned from Hydrus, filtered by optional query parameters (see below). |
+| `/api/media` | POST | Adds a file from one of the mounted directories without a restart (`{ "filepath": ... }`). Returns `201` for a new Media node, `200` for a known one, `409` for a file whose media was deleted, and `400` for an unsupported or invalid file. |
+| `/api/media/:id` | DELETE | Deletes one media node and everything attached to it, and blacklists its hash. Files on disk are untouched. Returns `204`. |
+| `/api/media` | DELETE | Deletes up to 500 media nodes in one go (`{ "media": [ids] }`). Returns `{ deleted, notFound }`. |
+| `/api/media/deleted` | GET | Lists deleted media (the blacklist), newest first, with what each item was and any of its files still on disk. |
+| `/api/media/deleted/:hash` | DELETE | Restores a deleted hash. Files with that hash get a new media node, with no tags or user data. |
+| `/api/tags` | GET | Lists every tag name, sorted, or one namespace's with `?namespace=`. With `?search=`, answers tag suggestions instead: `[{ name, count }]`, best match first (see [`/tags`](#tags)). |
+| `/api/namespaces` | GET | Lists every tag namespace in use, with how many tags it has and how many media items have one of them. |
+| `/api/namespaces/:namespace` | PUT | Renames a namespace (`{ "name": "creator" }`): every tag in it is renamed, merging into tags that already exist. |
+| `/api/user/login` | POST | Exchanges a username and PIN for a 30-day bearer token. No token needed. |
+| `/api/user` | GET | Returns the current user's username, display name and whether they have a PIN. |
+| `/api/user` | POST | Signs up a new user. No token needed. Refused with `409` until `default` has a PIN. |
+| `/api/user` | PUT | Changes the current user's display name and/or PIN. |
+| `/api/collection` | GET | Lists the current user's collections, in their order. Accepts `?thumbnails=true`. |
+| `/api/collection/:id` | GET | Returns one collection. Public collections of other users are visible; private ones give `404`. Accepts `?thumbnails=true`. |
+| `/api/collection` | POST | Creates a collection owned by the current user. Returns `201`. |
+| `/api/collection/:id` | PUT | Partially updates a collection the current user owns. Someone else's public collection gives `403`. |
+| `/api/collection/order` | PUT | Sets the order of the current user's collections. Returns `204`. |
+| `/api/collection/:id` | DELETE | Deletes a collection the current user owns. Returns `204`. |
+| `/api/user/media/:mediaID` | GET | Returns the current user's rating, reaction, views, chances and picks for one media node. |
+| `/api/user/media` | GET | Bulk read of the same data with `?ids=1,2,3`. |
+| `/api/user/media` | PATCH | Applies a batch of rating, reaction and counter changes. All or nothing. |
+| `/api/user/apps` | GET | Lists the current user's installed apps, in their order. |
+| `/api/user/apps/:appID` | PUT | Installs an app or updates its `enabled` flag and `settings`. |
+| `/api/user/apps/order` | PUT | Sets the order of the current user's installed apps. Returns `204`. |
+| `/api/user/apps/:appID` | DELETE | Uninstalls an app. Keeps its data unless `?purge=true`. |
+| `/api/apps/:appID/media/:mediaID` | GET | Returns one app's data object for one media node (`{}` if none). |
+| `/api/apps/:appID/media` | GET | Bulk read with `?ids=`, or a paged list of all the app's media data. |
+| `/api/apps/:appID/media` | PATCH | Applies a batch of `set` and `inc` changes to app data. All or nothing. |
+| `/api/apps/:appID/documents` | GET | Lists document keys, optionally filtered with `?prefix=`. |
+| `/api/apps/:appID/documents/*key` | GET | Returns one app document. |
+| `/api/apps/:appID/documents/*key` | PUT | Creates or replaces one app document. |
+| `/api/apps/:appID/documents/*key` | DELETE | Deletes one app document. Returns `204`. |
+| `/api/search` | GET | Lists the current user's saved searches, in order. |
+| `/api/search/:id` | GET | Returns one saved search. |
+| `/api/search` | POST | Creates a saved search. Returns `201`. |
+| `/api/search/:id` | PUT | Partially updates a saved search. |
+| `/api/search/order` | PUT | Sets the order of the current user's saved searches. Returns `204`. |
+| `/api/search/:id` | DELETE | Deletes a saved search. Returns `204`. |
+| `/api/search/:id/media` | GET | Runs a saved search. Accepts the same query as `GET /media`, which overrides the saved values. |
+| `/api/rank/matchup` | GET | Returns two media to compare, chosen to teach the tag ranking the most. |
+| `/api/rank/comparisons` | POST | Records which of two media the user preferred, or a draw. Returns `201`. |
+| `/api/rank/comparisons` | GET | Lists the current user's comparisons, newest first. |
+| `/api/rank/comparisons/latest` | DELETE | Undoes the current user's newest comparison. |
+| `/api/rank/tags` | GET | Lists the current user's tag affinities. |
+| `/api/rank/exclusions` | GET | Returns the tags and namespaces the current user leaves out of ranking. |
+| `/api/rank/exclusions` | PUT | Replaces that list. Returns `204`. |
+| `/api/rank/rebuild` | POST | Rebuilds the current user's tag affinities from their comparisons. Returns `204`. |
+| `/api/rank/agreement` | GET | Compares rank scores with the current user's star ratings. |
+| `/api/hydrus` | GET | Returns the Hydrus connection (never its access key) and whether Hydrus answers. |
+| `/api/hydrus` | PUT | Creates or changes the Hydrus connection. Returns `201` when created. |
+| `/api/hydrus` | DELETE | Removes the Hydrus connection and the sync record. Mimi's data stays. Returns `204`. |
+| `/api/hydrus/services` | GET | Lists Hydrus's services, for choosing settings. |
+| `/api/hydrus/sync` | POST | Starts a sync of tags and ratings with Hydrus, or a dry run. Returns `202`. |
+| `/api/hydrus/sync` | GET | Returns the sync job's progress and the last report. |
+| `/api/hydrus/files` | GET | Searches Hydrus in its own terms and returns the media nodes Mimi has for a page of the matches. |
+| `/api/hydrus/files/:hash` | GET | Streams a loaned file from Hydrus, with `Range` support. No token needed. |
+| `/api/hydrus/files/buy` | POST | Copies loaned files into the import directory, making them local. |
+| `/api/hydrus/files/domains` | POST | Copies files into Hydrus file domains, or takes them out. Linked user only. |
+| `/api/hydrus/files/trash` | POST | Sends loaned files to Hydrus's trash and deletes them in Mimi. Linked user only. |
 
 
 *Detailed usage descriptions of endpoints and their usage will go under the headers below as they are created.*
@@ -176,7 +179,7 @@ Each item then looks like this, with the `user` and `apps` objects added to the 
 
 **Where an item's file comes from.** Every media node has `fileSource`: `local` when the item has a file on disk, `hydrus` when it's a *loaned* item whose file comes from Hydrus (see [`/hydrus`](#hydrus)), or `null` when it has no file anywhere, in which case every file field is `null`. `GET /media`, `GET /media/:id`, collections and rank matchups show loaned items too, while Hydrus is online (see [When Hydrus is offline](#when-hydrus-is-offline)). `GET /media/unmounted` lists items with no file anywhere, leaving out the ones Hydrus had when Mimi last checked.
 
-**Authentication:** every `/media` route needs a token in the `Authorization: Bearer <token>` header in multi-user mode, including `GET /media/:id`, `POST`, `PUT` and `DELETE`. In single-user mode no token is needed. Image files (`/<directory name>/...`) and `/thumbnails` stay open, because `<img>` tags can't send a token. A missing, malformed, invalid or expired token gets `401`.
+**Authentication:** every `/media` route needs a token in the `Authorization: Bearer <token>` header in multi-user mode, including `GET /media/:id`, `POST`, `PUT` and `DELETE`. In single-user mode no token is needed. Image files (`/api/files/<directory name>/...`) and `/api/thumbnails` stay open, because `<img>` tags can't send a token. A missing, malformed, invalid or expired token gets `401`.
 
 For example, the tags filter `["elf",["sfw","-nsfw"]]` (elf AND (sfw OR NOT nsfw)) is written in the URL as:
 
@@ -201,7 +204,7 @@ Deleting removes the media node and everything attached to it: its tags (the tag
 
 ```json
 [{ "imageHash": "<64 hex>", "deletedAt": 1765750000000, "name": "blurry.jpg", "extension": "jpg",
-   "tags": ["blurry", "cat"], "files": [{ "imageURL": "http://localhost:3000/cats/blurry.jpg" }] }]
+   "tags": ["blurry", "cat"], "files": [{ "imageURL": "http://localhost:3000/api/files/cats/blurry.jpg" }] }]
 ```
 
 `name`, `extension` and `tags` are a snapshot from when the item was deleted, only so you can tell what it was. `name` and `extension` are `null` if it had no file then. `files` are the files with that hash still on disk.
@@ -265,7 +268,7 @@ Collections are ordered, named lists of media nodes owned by a user. Every route
 | -------- | ---- | ------- | ------ |
 | `GET /collection` | | `200` array of collections (`mediaIDs` in place of `media`), `[]` if none | `400` bad query, `401` |
 | `GET /collection/:id` | | `200` the collection | `400` bad id, `401`, `404` missing or someone else's private collection |
-| `POST /collection` | `{ name?, description?, coverMediaID?, tags?, media?, isPublic? }` | `201` with `Location: /collection/<id>`, body is the collection | `400` invalid data or unknown field, `401` |
+| `POST /collection` | `{ name?, description?, coverMediaID?, tags?, media?, isPublic? }` | `201` with `Location: /api/collection/<id>`, body is the collection | `400` invalid data or unknown field, `401` |
 | `PUT /collection/:id` | same fields, partial (at least one; `{}` is refused) | `200` the updated collection | `400` invalid data, `401`, `403` someone else's public collection, `404` missing or someone else's private collection |
 | `PUT /collection/order` | `{ order: [ids] }` | `204` | `400` not exactly the caller's collection IDs (missing, extra or repeated), `401` |
 | `DELETE /collection/:id` | | `204` | `400` bad id, `401`, `403` someone else's public collection, `404` missing or private |
@@ -291,7 +294,7 @@ Collections are ordered, named lists of media nodes owned by a user. Every route
   "name": "Scenes",
   "description": "Some interesting scenes generated by Claude.",
   "coverMediaID": 12,
-  "coverImage": "http://.../thumbnails/ab/ab...-900.webp",
+  "coverImage": "http://.../api/thumbnails/ab/ab...-900.webp",
   "tags": ["claude", "scenes"],
   "isPublic": false,
   "owner": { "username": "screenshot-lover", "displayName": "Thunder2.0" },
@@ -308,11 +311,11 @@ Collections are ordered, named lists of media nodes owned by a user. Every route
 **Examples:**
 
 ```
-curl -X POST http://localhost:<port>/collection \
+curl -X POST http://localhost:<port>/api/collection \
   -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
   -d '{"name":"Scenes","tags":["claude","scenes"],"media":[12,7,31],"coverMediaID":12,"isPublic":true}'
 
-curl -X PUT http://localhost:<port>/collection/order \
+curl -X PUT http://localhost:<port>/api/collection/order \
   -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
   -d '{"order":[3,1,2]}'
 ```
@@ -333,7 +336,7 @@ Outside single-user mode, `GET /user` and `PUT /user` need a token in the `Autho
 | -------- | ---- | ------- | ------ |
 | `POST /user/login` | `{ username, pin }` | `200 { token, username, displayName }` | `400` malformed body, `401` wrong username or PIN |
 | `GET /user` | | `200 { username, displayName, hasPin }` | `401` (multi-user mode, no valid token) |
-| `POST /user` | `{ username, pin, displayName? }` | `201` with `Location: /user`, body `{ username, displayName }` | `400` invalid data, `409` username taken (ignoring case), or `default` has no PIN yet |
+| `POST /user` | `{ username, pin, displayName? }` | `201` with `Location: /api/user`, body `{ username, displayName }` | `400` invalid data, `409` username taken (ignoring case), or `default` has no PIN yet |
 | `PUT /user` | `{ displayName?, pin? }` (at least one) | `204` | `400` invalid data, `401` (multi-user mode, no valid token) |
 
 **Field rules:**
@@ -372,7 +375,7 @@ Each item looks like this:
 **Example:**
 
 ```
-curl -X PATCH http://localhost:<port>/user/media \
+curl -X PATCH http://localhost:<port>/api/user/media \
   -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
   -d '[{"mediaID":7,"rating":4,"reaction":"like","inc":{"views":1}},{"mediaID":9,"reaction":null}]'
 ```
@@ -386,7 +389,7 @@ App IDs are 1 to 32 characters of lowercase letters, digits and `-`. `core`, `us
 | Endpoint | Body | Success | Errors |
 | -------- | ---- | ------- | ------ |
 | `GET /user/apps` | | `200` array of installed apps, in order | `401` |
-| `PUT /user/apps/:appID` | `{ enabled?, settings? }` | `201` with `Location: /user/apps/<appID>` and the app if new, `200` if updated | `400` invalid body or unknown field, `401`, `413` settings over 64 KiB |
+| `PUT /user/apps/:appID` | `{ enabled?, settings? }` | `201` with `Location: /api/user/apps/<appID>` and the app if new, `200` if updated | `400` invalid body or unknown field, `401`, `413` settings over 64 KiB |
 | `PUT /user/apps/order` | `{ order: [appIDs] }` | `204` | `400` not exactly the user's installed apps (missing, extra or repeated), `401` |
 | `DELETE /user/apps/:appID` | | `204` | `400` bad ID, `401`, `404` not installed |
 
@@ -402,7 +405,7 @@ Each installed app looks like this:
 **Example:**
 
 ```
-curl -X PUT http://localhost:<port>/user/apps/session \
+curl -X PUT http://localhost:<port>/api/user/apps/session \
   -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
   -d '{"settings":{"timeLimit":[300,600]}}'
 ```
@@ -436,7 +439,7 @@ App data is stored per user, app and media node, and per user, app and document 
 **Example:**
 
 ```
-curl -X PATCH http://localhost:<port>/apps/session/media \
+curl -X PATCH http://localhost:<port>/api/apps/session/media \
   -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
   -d '[{"mediaID":7,"inc":{"viewed":1}},{"mediaID":9,"set":{"liked":true}}]'
 ```
@@ -451,7 +454,7 @@ The query is a JSON object. It takes the same filters as `GET /media` (`name`, `
 | -------- | ---- | ------- | ------ |
 | `GET /search` | | `200` array of saved searches, in order | `401` |
 | `GET /search/:id` | | `200` one saved search, with `unknownTags` | `400` bad ID, `401`, `404` |
-| `POST /search` | `{ name, description?, query }` | `201` with `Location: /search/<id>`, body is the saved search | `400` invalid data or unknown field, `401`, `409` name already used |
+| `POST /search` | `{ name, description?, query }` | `201` with `Location: /api/search/<id>`, body is the saved search | `400` invalid data or unknown field, `401`, `409` name already used |
 | `PUT /search/:id` | `{ name?, description?, query? }` (at least one) | `200` the updated saved search | `400` invalid data or empty body, `401`, `404`, `409` name already used |
 | `PUT /search/order` | `{ order: [ids] }` | `204` | `400` not exactly the user's search IDs, `401` |
 | `DELETE /search/:id` | | `204` | `400` bad ID, `401`, `404` |
@@ -476,11 +479,11 @@ Each saved search looks like this:
 **Example:**
 
 ```
-curl -X POST http://localhost:<port>/search \
+curl -X POST http://localhost:<port>/api/search \
   -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
   -d '{"name":"Favourite elves","query":{"tags":["elf"],"reaction":"like","sort":"picks"}}'
 
-curl "http://localhost:<port>/search/2/media?count=20&include=user" -H "Authorization: Bearer <token>"
+curl "http://localhost:<port>/api/search/2/media?count=20&include=user" -H "Authorization: Bearer <token>"
 ```
 
 #### `/rank`
@@ -525,13 +528,13 @@ Matchups and comparisons look like this:
 **Example:**
 
 ```
-curl "http://localhost:<port>/rank/matchup?reaction=like,none&include=rank" -H "Authorization: Bearer <token>"
+curl "http://localhost:<port>/api/rank/matchup?reaction=like,none&include=rank" -H "Authorization: Bearer <token>"
 
-curl -X POST http://localhost:<port>/rank/comparisons \
+curl -X POST http://localhost:<port>/api/rank/comparisons \
   -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
   -d '{"left":7,"right":9,"result":"left"}'
 
-curl "http://localhost:<port>/media?sort=rank&include=rank&count=20" -H "Authorization: Bearer <token>"
+curl "http://localhost:<port>/api/media?sort=rank&include=rank&count=20" -H "Authorization: Bearer <token>"
 ```
 
 #### `/hydrus`
@@ -607,7 +610,7 @@ Loaned items are only listed while Hydrus is **online**: a connection is saved a
   - `sort`: `imported` (the default, newest first) or `random`. `count`: 1 to 500, default 100. `offset`: how many matches to skip, default 0.
   - `include` and `apps` as on `GET /media`.
   - The answer: `total` is Hydrus's number of matches; `missing` counts the page's files that have no item (outside the mirror, deleted in Mimi, or new since the last sync); `items` are the nodes.
-- **Files and thumbnails.** A loaned node's `imageURL` is `/hydrus/files/<hash>`, which streams the file from Hydrus and passes `Range` through, so videos can seek. It serves only loaned files' hashes. `previewURL` is a thumbnail, made by the thumbnail job after a sync, or from Hydrus on its first request, and then served from disk.
+- **Files and thumbnails.** A loaned node's `imageURL` is `/api/hydrus/files/<hash>`, which streams the file from Hydrus and passes `Range` through, so videos can seek. It serves only loaned files' hashes. `previewURL` is a thumbnail, made by the thumbnail job after a sync, or from Hydrus on its first request, and then served from disk.
 - **Buying** copies a loaned file into the connection's `importDirectory` as `<hash>.<extension>`, checks its hash, and makes the item local, keeping its ID, tags, user data and collections. A bought item is never pruned. Each ID is answered with `bought`, `already local`, `not loaned` or `failed` (with a `reason`).
 - **Domains** (`add`, `remove`: arrays of local file domain keys) works on items Hydrus has, loaned or local. A removal that would leave a file in no local file domain would send it to Hydrus's trash, so it's refused as `use trash`. Each ID is answered with `done`, `use trash`, `not in Hydrus` or `failed`.
 - **Trash** sends loaned files to Hydrus's trash, then deletes those items in Mimi and puts their hashes on the [deleted list](#deleting-media), so a later sync doesn't mirror them again even if they're restored in Hydrus. Items with a file on disk are never trashed (`local`). `reason` goes to Hydrus, default `"Trashed from Mimi"`. Nothing is deleted permanently in Hydrus. Each ID is answered with `deleted`, `local`, `not loaned` or `failed`.
@@ -616,22 +619,22 @@ Loaned items are only listed while Hydrus is **online**: a connection is saved a
 **Example:**
 
 ```
-curl -X PUT http://localhost:<port>/hydrus -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+curl -X PUT http://localhost:<port>/api/hydrus -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
   -d '{"accessKey":"<64 hex characters>"}'
 
-curl -X POST http://localhost:<port>/hydrus/sync -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+curl -X POST http://localhost:<port>/api/hydrus/sync -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
   -d '{"dryRun":true}'
 
-curl http://localhost:<port>/hydrus/sync -H "Authorization: Bearer <token>"
+curl http://localhost:<port>/api/hydrus/sync -H "Authorization: Bearer <token>"
 
-curl -X PUT http://localhost:<port>/hydrus -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+curl -X PUT http://localhost:<port>/api/hydrus -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
   -d '{"mirrorDomains":["<my files key>","<repository key>"]}'
 
-curl "http://localhost:<port>/media?domain=<repository key>&fileSource=hydrus&sort=rank&count=200&include=user,rank" -H "Authorization: Bearer <token>"
+curl "http://localhost:<port>/api/media?domain=<repository key>&fileSource=hydrus&sort=rank&count=200&include=user,rank" -H "Authorization: Bearer <token>"
 
-curl "http://localhost:<port>/hydrus/files?tags=%5B%22system%3Aimport%20time%20%3C%201%20day%22%5D&count=50" -H "Authorization: Bearer <token>"
+curl "http://localhost:<port>/api/hydrus/files?tags=%5B%22system%3Aimport%20time%20%3C%201%20day%22%5D&count=50" -H "Authorization: Bearer <token>"
 
-curl -X POST http://localhost:<port>/hydrus/files/buy -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+curl -X POST http://localhost:<port>/api/hydrus/files/buy -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
   -d '{"media":[12,15]}'
 ```
 

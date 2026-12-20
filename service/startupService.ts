@@ -7,14 +7,12 @@ import { withTransaction } from '../util/transaction';
 
 type Directory = { name: string, path: string };
 
-// Directory names become route paths (/<name>/<file>). Express 5 rejects reserved characters
-// in paths, so only allow names that are always safe.
+// Directory names become route paths (/api/files/<name>/<file>). Express 5 rejects reserved characters
+// in paths, so only allow names that are always safe. No name is reserved: directories have their own /files segment,
+// so none can shadow a route or the thumbnail cache (specs/23-api-route-prefix).
 const VALID_DIRECTORY_NAME = /^[A-Za-z0-9_-]+$/;
 
-// 'thumbnails' is reserved: /thumbnails serves the thumbnail cache (specs/10-thumbnails), so a directory can't take that path.
-const RESERVED_DIRECTORY_NAMES = ['thumbnails'];
-
-const isValidDirectoryName = (name: string): boolean => VALID_DIRECTORY_NAME.test(name) && !RESERVED_DIRECTORY_NAMES.includes(name);
+const isValidDirectoryName = (name: string): boolean => VALID_DIRECTORY_NAME.test(name);
 
 /**
  * Brings the database up to date with the directories on disk: migrates the schema, syncs each directory,

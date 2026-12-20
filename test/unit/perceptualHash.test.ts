@@ -104,7 +104,7 @@ describe('perceptual hash job', () => {
             await new Promise(resolve => setImmediate(resolve));
         }
         const start = performance.now();
-        const res = await request(app).get('/status').expect(200);
+        const res = await request(app).get('/api/status').expect(200);
         const elapsed = performance.now() - start;
         assert.equal(res.body.perceptualHashing.state, 'running');
         assert.ok(res.body.perceptualHashing.done < res.body.perceptualHashing.total, 'answered mid-pass');
@@ -210,7 +210,7 @@ describe('perceptual hash job with files that change', () => {
 
     it('leaves a file it cannot read NULL, and hashes it on a later pass', async () => {
         await copy('checker-b.jpg');
-        await request(app).post('/media').send({ filepath: path.join(tmp, 'checker-b.jpg') }).expect(201);
+        await request(app).post('/api/media').send({ filepath: path.join(tmp, 'checker-b.jpg') }).expect(201);
         await job.whenIdle();
         // forget the hash, and take the file away
         await db.run('UPDATE Media SET perceptualHash = NULL');
@@ -227,7 +227,7 @@ describe('perceptual hash job with files that change', () => {
 
     it('is triggered by POST /media for a new image', async () => {
         await copy('Roxanne.webp');
-        await request(app).post('/media').send({ filepath: path.join(tmp, 'Roxanne.webp') }).expect(201);
+        await request(app).post('/api/media').send({ filepath: path.join(tmp, 'Roxanne.webp') }).expect(201);
         await job.whenIdle();
         assert.match((await perceptualByName(db))['Roxanne.webp'], /^phash16:/);
     });

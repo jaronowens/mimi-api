@@ -6,7 +6,7 @@ import { FIXTURE_TAGS } from '../fixtures/tags';
 const sorted = (values: string[]) => [...values].sort();
 const ALL_FIXTURE_TAGS = sorted([...new Set(Object.values(FIXTURE_TAGS).flat())]);
 /* The percent-encoded path for a tag, as a client would build it. */
-const tagPath = (name: string) => `/tags/${encodeURIComponent(name)}`;
+const tagPath = (name: string) => `/api/tags/${encodeURIComponent(name)}`;
 
 /* A fresh, synced app with every fixture tagged. Each describe gets its own, so tests that change tags don't leak. */
 const createTaggedApp = async () => {
@@ -16,7 +16,7 @@ const createTaggedApp = async () => {
 };
 
 const entryNamed = async (app, name: string) => {
-    const res = await request(app).get('/media').expect(200);
+    const res = await request(app).get('/api/media').expect(200);
     const entry = res.body.items.find(entry => entry.name === name);
     assert.ok(entry, `${name} is in GET /media`);
     return entry;
@@ -28,7 +28,7 @@ describe('tags on GET /media', () => {
     after(async () => { await db.close(); });
 
     it('returns each entry\'s tags as a sorted array', async () => {
-        const res = await request(app).get('/media').expect(200);
+        const res = await request(app).get('/api/media').expect(200);
         for (const entry of res.body.items) {
             assert.deepEqual(entry.tags, sorted(FIXTURE_TAGS[entry.name]), entry.name);
         }
@@ -36,14 +36,14 @@ describe('tags on GET /media', () => {
 
     it('returns the same tags from GET /media/:id', async () => {
         const entry = await entryNamed(app, 'image-variant-1.jpg');
-        const res = await request(app).get(`/media/${entry.id}`).expect(200);
+        const res = await request(app).get(`/api/media/${entry.id}`).expect(200);
         assert.deepEqual(res.body.tags, ['elf', 'high-resolution', 'meta:variant', 'sfw']);
     });
 
     it('returns [] for media with no tags', async () => {
         const { app: untagged, db: untaggedDb } = await createTestApp();
         try {
-            const res = await request(untagged).get('/media').expect(200);
+            const res = await request(untagged).get('/api/media').expect(200);
             assert.ok(res.body.items.every(entry => Array.isArray(entry.tags) && entry.tags.length === 0));
         } finally {
             await untaggedDb.close();
@@ -57,13 +57,13 @@ describe('GET /tags', () => {
     after(async () => { await db.close(); });
 
     it('lists every tag, sorted', async () => {
-        await request(app).get('/tags').expect(200, ALL_FIXTURE_TAGS);
+        await request(app).get('/api/tags').expect(200, ALL_FIXTURE_TAGS);
     });
 
     it('counts each Media row once, so duplicate files count as one', async () => {
         // scene-a, scene-a-small, checker-b, gradient-c, truncated, upper-case, transparent-corner and exif-rotated;
         // scene-a-copy shares scene-a's row
-        await request(app).get('/tags/claude').expect(200, { name: 'claude', count: 8 });
+        await request(app).get('/api/tags/claude').expect(200, { name: 'claude', count: 8 });
     });
 
     it('finds tags with namespaces, spaces and parentheses', async () => {
@@ -77,7 +77,7 @@ describe('GET /tags', () => {
     });
 
     it('answers 404 for a tag that doesn\'t exist', async () => {
-        const res = await request(app).get('/tags/no-such-tag').expect(404).expect('Content-Type', /json/);
+        const res = await request(app).get('/api/tags/no-such-tag').expect(404).expect('Content-Type', /json/);
         assert.match(res.body.error, /no-such-tag/);
     });
 });
@@ -94,11 +94,11 @@ describe('POST /tags/:tagName', () => {
     });
 
     it('answers 200 with a link to the existing tag for a duplicate, and adds nothing', async () => {
-        const before = (await request(app).get('/tags').expect(200)).body;
-        const res = await request(app).post('/tags/ELF').expect(200).expect('Location', '/tags/elf');
-        assert.deepEqual(res.body, { name: 'elf', url: '/tags/elf' });
-        await request(app).get('/tags').expect(200, before);
-        await request(app).get('/tags/elf').expect(200, { name: 'elf', count: 3 });
+        const before = (await request(app).get('/api/tags').expect(200)).body;
+        const res = await request(app).post('/api/tags/ELF').expect(200).expect('Location', '/api/tags/elf');
+        assert.deepEqual(res.body, { name: 'elf', url: '/api/tags/elf' });
+        await request(app).get('/api/tags').expect(200, before);
+        await request(app).get('/api/tags/elf').expect(200, { name: 'elf', count: 3 });
     });
 
     it('answers 400 for a name that is only whitespace', async () => {
@@ -106,13 +106,13 @@ describe('POST /tags/:tagName', () => {
     });
 
     it('answers 400 for a name starting with "-", even after trimming', async () => {
-        await request(app).post('/tags/-x').expect(400);
-        await request(app).post('/tags/%20-x').expect(400);
-        await request(app).get('/tags/-x').expect(404);
+        await request(app).post('/api/tags/-x').expect(400);
+        await request(app).post('/api/tags/%20-x').expect(400);
+        await request(app).get('/api/tags/-x').expect(404);
     });
 
     it('allows a "-" inside a name', async () => {
-        await request(app).post('/tags/x-y').expect(201);
+        await request(app).post('/api/tags/x-y').expect(201);
     });
 
     it('answers 400 for an empty subtag or a wildcard form (specs/20-tag-namespaces)', async () => {
@@ -142,50 +142,50 @@ describe('PUT /tags/:tagName', () => {
     afterEach(async () => { await db.close(); });
 
     it('renames a tag, keeping its media', async () => {
-        const res = await request(app).put('/tags/sfw').send({ name: 'Safe' }).expect(200);
-        assert.deepEqual(res.body, { name: 'safe', url: '/tags/safe' });
-        await request(app).get('/tags/sfw').expect(404);
-        await request(app).get('/tags/safe').expect(200, { name: 'safe', count: 2 });
+        const res = await request(app).put('/api/tags/sfw').send({ name: 'Safe' }).expect(200);
+        assert.deepEqual(res.body, { name: 'safe', url: '/api/tags/safe' });
+        await request(app).get('/api/tags/sfw').expect(404);
+        await request(app).get('/api/tags/safe').expect(200, { name: 'safe', count: 2 });
         assert.deepEqual((await entryNamed(app, 'image-variant-1-resized.jpg')).tags, ['elf', 'meta:variant', 'safe']);
     });
 
     it('merges into an existing tag, re-linking its media once', async () => {
         // image-variant-2 has both nsfw and elf
-        const res = await request(app).put('/tags/nsfw').send({ name: 'elf' }).expect(200);
-        assert.deepEqual(res.body, { name: 'elf', url: '/tags/elf' });
-        await request(app).get('/tags/nsfw').expect(404);
-        await request(app).get('/tags/elf').expect(200, { name: 'elf', count: 3 });
+        const res = await request(app).put('/api/tags/nsfw').send({ name: 'elf' }).expect(200);
+        assert.deepEqual(res.body, { name: 'elf', url: '/api/tags/elf' });
+        await request(app).get('/api/tags/nsfw').expect(404);
+        await request(app).get('/api/tags/elf').expect(200, { name: 'elf', count: 3 });
         assert.deepEqual((await entryNamed(app, 'image-variant-2.jpg')).tags, ['elf', 'meta:variant']);
     });
 
     it('moves media that didn\'t have the target tag over to it', async () => {
-        await request(app).put('/tags/potionomics').send({ name: 'claude' }).expect(200);
-        await request(app).get('/tags/claude').expect(200, { name: 'claude', count: 9 });
+        await request(app).put('/api/tags/potionomics').send({ name: 'claude' }).expect(200);
+        await request(app).get('/api/tags/claude').expect(200, { name: 'claude', count: 9 });
         assert.deepEqual((await entryNamed(app, 'Roxanne.webp')).tags, ['claude', 'roxanne']);
     });
 
     it('changes nothing when the new name normalizes to the same one', async () => {
-        await request(app).put('/tags/elf').send({ name: ' ELF ' }).expect(200, { name: 'elf', url: '/tags/elf' });
-        await request(app).get('/tags/elf').expect(200, { name: 'elf', count: 3 });
+        await request(app).put('/api/tags/elf').send({ name: ' ELF ' }).expect(200, { name: 'elf', url: '/api/tags/elf' });
+        await request(app).get('/api/tags/elf').expect(200, { name: 'elf', count: 3 });
     });
 
     it('answers 404 for a tag that doesn\'t exist', async () => {
-        await request(app).put('/tags/no-such-tag').send({ name: 'anything' }).expect(404);
-        await request(app).get('/tags/anything').expect(404);
+        await request(app).put('/api/tags/no-such-tag').send({ name: 'anything' }).expect(404);
+        await request(app).get('/api/tags/anything').expect(404);
     });
 
     it('answers 400 for a new name starting with "-", and changes nothing', async () => {
-        const res = await request(app).put('/tags/elf').send({ name: '-elf' }).expect(400);
+        const res = await request(app).put('/api/tags/elf').send({ name: '-elf' }).expect(400);
         assert.ok(res.body.error);
-        await request(app).get('/tags/elf').expect(200, { name: 'elf', count: 3 });
-        await request(app).get('/tags/-elf').expect(404);
+        await request(app).get('/api/tags/elf').expect(200, { name: 'elf', count: 3 });
+        await request(app).get('/api/tags/-elf').expect(404);
     });
 
     for (const [label, body] of [['no body', undefined], ['no name', {}], ['a non-string name', { name: 5 }], ['an empty name', { name: '  ' }]]) {
         it(`answers 400 for ${label}`, async () => {
-            const res = await request(app).put('/tags/elf').send(body).expect(400).expect('Content-Type', /json/);
+            const res = await request(app).put('/api/tags/elf').send(body).expect(400).expect('Content-Type', /json/);
             assert.ok(res.body.error);
-            await request(app).get('/tags/elf').expect(200);
+            await request(app).get('/api/tags/elf').expect(200);
         });
     }
 });
@@ -196,14 +196,14 @@ describe('DELETE /tags/:tagName', () => {
     after(async () => { await db.close(); });
 
     it('deletes the tag and unlinks its media', async () => {
-        await request(app).delete('/tags/broken').expect(204);
-        await request(app).get('/tags/broken').expect(404);
+        await request(app).delete('/api/tags/broken').expect(204);
+        await request(app).get('/api/tags/broken').expect(404);
         assert.deepEqual((await entryNamed(app, 'truncated.jpg')).tags, ['claude']);
         assert.equal((await db.get('SELECT COUNT(*) AS n FROM Media_Tags WHERE tagID NOT IN (SELECT id FROM Tags)')).n, 0);
     });
 
     it('answers 404 for a tag that doesn\'t exist', async () => {
-        await request(app).delete('/tags/broken').expect(404);
+        await request(app).delete('/api/tags/broken').expect(404);
     });
 });
 
@@ -212,16 +212,16 @@ describe('PUT /media/:id', () => {
     beforeEach(async () => { ({ app, db } = await createTaggedApp()); });
     afterEach(async () => { await db.close(); });
 
-    const put = (id: number | string, query: string) => request(app).put(`/media/${id}?${query}`);
+    const put = (id: number | string, query: string) => request(app).put(`/api/media/${id}?${query}`);
 
     it('replaces the tags, creating new ones, and answers like GET /media/:id', async () => {
         const entry = await entryNamed(app, 'image-variant-1.jpg');
         const res = await put(entry.id, tagsQuery(['elf', 'sfw', 'pointy ears'])).expect(200);
-        assert.deepEqual(res.body, (await request(app).get(`/media/${entry.id}`).expect(200)).body);
+        assert.deepEqual(res.body, (await request(app).get(`/api/media/${entry.id}`).expect(200)).body);
         assert.deepEqual(res.body.tags, ['elf', 'pointy ears', 'sfw']);
         await request(app).get(tagPath('pointy ears')).expect(200, { name: 'pointy ears', count: 1 });
         // removing the link leaves the tag itself, still used by other media
-        await request(app).get('/tags/high-resolution').expect(200, { name: 'high-resolution', count: 0 });
+        await request(app).get('/api/tags/high-resolution').expect(200, { name: 'high-resolution', count: 0 });
         await request(app).get(tagPath('meta:variant')).expect(200, { name: 'meta:variant', count: 2 });
     });
 
@@ -232,8 +232,8 @@ describe('PUT /media/:id', () => {
         assert.deepEqual(res.body.tags, ['elf', 'legacy:']);
         await put(entry.id, tagsQuery(['brand-new-tag', 'new:'])).expect(400);
         // the 400 rolled back the tag the request would have made first
-        await request(app).get('/tags/brand-new-tag').expect(404);
-        assert.deepEqual((await request(app).get(`/media/${entry.id}`).expect(200)).body.tags, ['elf', 'legacy:']);
+        await request(app).get('/api/tags/brand-new-tag').expect(404);
+        assert.deepEqual((await request(app).get(`/api/media/${entry.id}`).expect(200)).body.tags, ['elf', 'legacy:']);
     });
 
     it('removes every tag for []', async () => {
@@ -269,9 +269,9 @@ describe('PUT /media/:id', () => {
         assert.equal(await editedAt(), null, 'no change, no mark');
 
         await db.run(`INSERT INTO Media_Tags (mediaID, tagID) SELECT ?, id FROM Tags WHERE name IN ('elf', 'sfw')`, [id]);
-        await request(app).put('/tags/elf').send({ name: 'pointy' }).expect(200);
-        await request(app).put('/tags/pointy').send({ name: 'sfw' }).expect(200);
-        await request(app).delete('/tags/sfw').expect(204);
+        await request(app).put('/api/tags/elf').send({ name: 'pointy' }).expect(200);
+        await request(app).put('/api/tags/pointy').send({ name: 'sfw' }).expect(200);
+        await request(app).delete('/api/tags/sfw').expect(204);
         assert.equal(await editedAt(), null, 'renaming, merging and deleting tags isn\'t an edit to this item');
 
         const before = Date.now();
@@ -301,7 +301,7 @@ describe('PUT /media/:id', () => {
     it('answers 404 for media that doesn\'t exist, and creates no tags', async () => {
         const res = await put(9999, tagsQuery(['orphan-tag'])).expect(404);
         assert.match(res.body.error, /9999/);
-        await request(app).get('/tags/orphan-tag').expect(404);
+        await request(app).get('/api/tags/orphan-tag').expect(404);
     });
 
     it('answers 400 for an invalid id', async () => {
@@ -313,7 +313,7 @@ describe('/tags while the database is starting', () => {
     it('answers 503', async () => {
         const { app, db } = await createTestApp({ directories: [], ready: new Promise(() => {}) });
         try {
-            await request(app).get('/tags').expect(503);
+            await request(app).get('/api/tags').expect(503);
         } finally {
             await db.close();
         }
@@ -327,43 +327,43 @@ describe('/tags and the token', () => {
         let app, db, tokens: Record<string, string>;
         before(async () => {
             ({ app, db, tokens } = await createMultiUserApp());
-            await request(app).post('/tags/elf').set('Authorization', bearer(tokens['lenny_face'])).expect(201);
+            await request(app).post('/api/tags/elf').set('Authorization', bearer(tokens['lenny_face'])).expect(201);
         });
         after(async () => { await db.close(); });
 
         it('answers 401 without a token on every route', async () => {
-            await unauthorized(request(app).get('/tags'));
-            await unauthorized(request(app).get('/tags/elf'));
-            await unauthorized(request(app).post('/tags/new-tag'));
-            await unauthorized(request(app).put('/tags/elf').send({ name: 'elves' }));
-            await unauthorized(request(app).delete('/tags/elf'));
+            await unauthorized(request(app).get('/api/tags'));
+            await unauthorized(request(app).get('/api/tags/elf'));
+            await unauthorized(request(app).post('/api/tags/new-tag'));
+            await unauthorized(request(app).put('/api/tags/elf').send({ name: 'elves' }));
+            await unauthorized(request(app).delete('/api/tags/elf'));
         });
 
         it('answers 401 for an invalid token', async () => {
-            await unauthorized(request(app).get('/tags').set('Authorization', 'Bearer nope'));
-            await unauthorized(request(app).delete('/tags/elf').set('Authorization', 'garbage'));
+            await unauthorized(request(app).get('/api/tags').set('Authorization', 'Bearer nope'));
+            await unauthorized(request(app).delete('/api/tags/elf').set('Authorization', 'garbage'));
         });
 
         it('checks the token before the request, so a bad request without one is still a 401', async () => {
-            await unauthorized(request(app).put('/tags/elf'));
-            await unauthorized(request(app).get('/tags/-bad'));
+            await unauthorized(request(app).put('/api/tags/elf'));
+            await unauthorized(request(app).get('/api/tags/-bad'));
         });
 
         it('changes nothing when a request is refused', async () => {
-            await unauthorized(request(app).post('/tags/sneaky'));
-            await unauthorized(request(app).put('/tags/elf').send({ name: 'renamed' }));
-            await unauthorized(request(app).delete('/tags/elf'));
-            const tags = (await request(app).get('/tags').set('Authorization', bearer(tokens['lenny_face'])).expect(200)).body;
+            await unauthorized(request(app).post('/api/tags/sneaky'));
+            await unauthorized(request(app).put('/api/tags/elf').send({ name: 'renamed' }));
+            await unauthorized(request(app).delete('/api/tags/elf'));
+            const tags = (await request(app).get('/api/tags').set('Authorization', bearer(tokens['lenny_face'])).expect(200)).body;
             assert.deepEqual(tags, ['elf']);
         });
 
         it('works with a token, for every route', async () => {
             const token = bearer(tokens['screenshot-lover']);
-            assert.deepEqual((await request(app).get('/tags').set('Authorization', token).expect(200)).body, ['elf']);
-            await request(app).get('/tags/elf').set('Authorization', token).expect(200, { name: 'elf', count: 0 });
-            await request(app).post('/tags/dwarf').set('Authorization', token).expect(201);
-            await request(app).put('/tags/dwarf').set('Authorization', token).send({ name: 'dwarves' }).expect(200);
-            await request(app).delete('/tags/dwarves').set('Authorization', token).expect(204);
+            assert.deepEqual((await request(app).get('/api/tags').set('Authorization', token).expect(200)).body, ['elf']);
+            await request(app).get('/api/tags/elf').set('Authorization', token).expect(200, { name: 'elf', count: 0 });
+            await request(app).post('/api/tags/dwarf').set('Authorization', token).expect(201);
+            await request(app).put('/api/tags/dwarf').set('Authorization', token).send({ name: 'dwarves' }).expect(200);
+            await request(app).delete('/api/tags/dwarves').set('Authorization', token).expect(204);
         });
     });
 
@@ -373,11 +373,11 @@ describe('/tags and the token', () => {
         after(async () => { await db.close(); });
 
         it('works without a token, for every route', async () => {
-            await request(app).get('/tags').expect(200, []);
-            await request(app).post('/tags/elf').expect(201);
-            await request(app).get('/tags/elf').expect(200);
-            await request(app).put('/tags/elf').send({ name: 'elves' }).expect(200);
-            await request(app).delete('/tags/elves').expect(204);
+            await request(app).get('/api/tags').expect(200, []);
+            await request(app).post('/api/tags/elf').expect(201);
+            await request(app).get('/api/tags/elf').expect(200);
+            await request(app).put('/api/tags/elf').send({ name: 'elves' }).expect(200);
+            await request(app).delete('/api/tags/elves').expect(204);
         });
     });
 });

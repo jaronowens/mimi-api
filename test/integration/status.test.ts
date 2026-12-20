@@ -12,36 +12,32 @@ describe('database readiness', () => {
     afterEach(async () => { await db.close(); });
 
     it('answers 503 with Retry-After on /media while starting, and /status reports starting', async () => {
-        await request(app).get('/status').expect(200, { database: 'starting', perceptualHashing: { state: 'idle', done: 0, total: 0 }, thumbnails: { state: 'idle', done: 0, total: 0 }, hydrusSync: { state: 'idle', done: 0, total: 0 }, hydrus: null });
-        for (const path of ['/media', '/media/1', '/media/unmounted']) {
+        await request(app).get('/api/status').expect(200, { database: 'starting', perceptualHashing: { state: 'idle', done: 0, total: 0 }, thumbnails: { state: 'idle', done: 0, total: 0 }, hydrusSync: { state: 'idle', done: 0, total: 0 }, hydrus: null });
+        for (const path of ['/api/media', '/api/media/1', '/api/media/unmounted']) {
             const res = await request(app).get(path).expect(503).expect('Content-Type', /json/).expect('Retry-After', '5');
             assert.match(res.body.error, /starting/, path);
         }
-        await request(app).post('/media').send({ filepath: 'x.jpg' }).expect(503);
+        await request(app).post('/api/media').send({ filepath: 'x.jpg' }).expect(503);
     });
 
     it('exposes Retry-After to cross-origin browser scripts', async () => {
-        await request(app).get('/media').set('Origin', 'http://localhost:5173')
+        await request(app).get('/api/media').set('Origin', 'http://localhost:5173')
             .expect(503).expect('Access-Control-Expose-Headers', 'Retry-After');
     });
 
     it('serves /media once startup has finished', async () => {
         ready.resolve();
         await ready.promise;
-        await request(app).get('/status').expect(200, { database: 'ready', perceptualHashing: { state: 'idle', done: 0, total: 0 }, thumbnails: { state: 'idle', done: 0, total: 0 }, hydrusSync: { state: 'idle', done: 0, total: 0 }, hydrus: null });
-        await request(app).get('/media').expect(200, { total: 0, items: [] });
+        await request(app).get('/api/status').expect(200, { database: 'ready', perceptualHashing: { state: 'idle', done: 0, total: 0 }, thumbnails: { state: 'idle', done: 0, total: 0 }, hydrusSync: { state: 'idle', done: 0, total: 0 }, hydrus: null });
+        await request(app).get('/api/media').expect(200, { total: 0, items: [] });
     });
 
     it('answers 503 without Retry-After, and keeps running, if startup failed', async () => {
         ready.reject(new Error('boom'));
         await ready.promise.catch(() => {});
-        await request(app).get('/status').expect(200, { database: 'failed', perceptualHashing: { state: 'idle', done: 0, total: 0 }, thumbnails: { state: 'idle', done: 0, total: 0 }, hydrusSync: { state: 'idle', done: 0, total: 0 }, hydrus: null });
-        const res = await request(app).get('/media').expect(503).expect('Content-Type', /json/);
+        await request(app).get('/api/status').expect(200, { database: 'failed', perceptualHashing: { state: 'idle', done: 0, total: 0 }, thumbnails: { state: 'idle', done: 0, total: 0 }, hydrusSync: { state: 'idle', done: 0, total: 0 }, hydrus: null });
+        const res = await request(app).get('/api/media').expect(503).expect('Content-Type', /json/);
         assert.match(res.body.error, /failed to initialize: boom/);
         assert.equal(res.headers['retry-after'], undefined);
-    });
-
-    it('does not gate the home page', async () => {
-        await request(app).get('/').expect(200).expect('Content-Type', /html/);
     });
 });

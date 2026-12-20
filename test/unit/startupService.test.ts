@@ -64,7 +64,7 @@ describe('startup', () => {
     it('stores extensions in lowercase, keeping the file name as it is', async () => {
         const local = await localByName(db);
         const row = await db.get("SELECT name, extension, imageURL FROM Local WHERE name = 'upper-case.JPG'");
-        assert.deepEqual(row, { name: 'upper-case.JPG', extension: 'jpg', imageURL: '/fixtures/upper-case.JPG' });
+        assert.deepEqual(row, { name: 'upper-case.JPG', extension: 'jpg', imageURL: '/files/fixtures/upper-case.JPG' });
         assert.ok(Object.values(local).every((r: any) => r.mediaID !== null));
         const extensions = (await db.all('SELECT DISTINCT extension FROM Local')).map(r => r.extension);
         assert.ok(extensions.every(ext => ext === ext.toLowerCase()), extensions.join(', '));
@@ -125,17 +125,36 @@ describe('startup', () => {
     });
 });
 
-describe('reserved directory names', () => {
-    it('rejects thumbnails, which /thumbnails serves', () => {
-        assert.equal(isValidDirectoryName('thumbnails'), false);
-        assert.equal(isValidDirectoryName('fixtures'), true);
+describe('directory names', () => {
+    it('allows any name made of letters, digits, - and _, including ones that match a route or the thumbnail cache', () => {
+        for (const name of ['fixtures', 'thumbnails', 'hydrus', 'media', 'files']) {
+            assert.equal(isValidDirectoryName(name), true, name);
+        }
+        for (const name of ['a b', 'a/b', '', '..', 'a.b']) {
+            assert.equal(isValidDirectoryName(name), false, name);
+        }
     });
 
-    it('skips a directory named thumbnails like any other invalid name', async () => {
+    it('moves rows stored with the old /<directory>/<file> path to /files/<directory>/<file>, without rehashing', async () => {
         const db = await createTestDb();
         try {
-            await startup(db, [{ name: 'thumbnails', path: fixtureDirectories[0].path }]);
-            assert.equal((await db.get('SELECT COUNT(*) AS n FROM Local')).n, 0);
+            await startup(db, fixtureDirectories);
+            const before = await db.all('SELECT id, imageURL, imageHash FROM Local ORDER BY id');
+            assert.ok(before.length > 0);
+            // the paths a database written before specs/23-api-route-prefix holds
+            await db.run("UPDATE Local SET imageURL = substr(imageURL, length('/files') + 1)");
+            assert.equal((await db.get("SELECT imageURL FROM Local WHERE name = 'upper-case.JPG'")).imageURL, '/fixtures/upper-case.JPG');
+
+            const logged: string[] = [];
+            const consoleLog = console.log;
+            console.log = (...args) => { logged.push(args.join(' ')); };
+            try {
+                await startup(db, fixtureDirectories);
+            } finally {
+                console.log = consoleLog;
+            }
+            assert.deepEqual(await db.all('SELECT id, imageURL, imageHash FROM Local ORDER BY id'), before);
+            assert.ok(!logged.some(line => line.startsWith('Hashing')), logged.join('\n'));
         } finally {
             await db.close();
         }

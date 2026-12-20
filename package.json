@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "clean": "node scripts/clean.js",
-    "build": "npm run clean && tsc -p tsconfig.json && node scripts/copy-assets.js",
+    "build": "npm run clean && tsc -p tsconfig.json",
     "prestart": "npm run build",
     "start": "node --env-file-if-exists=.env ./build/bin/www.js",
     "test": "mocha"
@@ -19,7 +19,6 @@
     "jsonwebtoken": "^9.0.3",
     "morgan": "^1.12.1",
     "openskill": "^5.0.1",
-    "pug": "^3.0.3",
     "sharp": "^0.35.5",
     "sqlite": "^5.1.1",
     "sqlite3": "^6.0.1",

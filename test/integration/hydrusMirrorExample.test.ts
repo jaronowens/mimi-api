@@ -29,8 +29,8 @@ describe('the spec\'s worked example: browse and Discover', () => {
         await db.close();
     });
 
-    const page = async (qs: string) => (await request(app).get(`/media?${qs}`).expect(200)).body;
-    const report = async () => (await request(app).get('/hydrus/sync').expect(200)).body.report;
+    const page = async (qs: string) => (await request(app).get(`/api/media?${qs}`).expect(200)).body;
+    const report = async () => (await request(app).get('/api/hydrus/sync').expect(200)).body.report;
     const image = (shade: number) =>
         sharp({ create: { width: 24 + shade % 7, height: 18, channels: 3, background: { r: shade, g: 120, b: 40 } } }).png().toBuffer();
 
@@ -48,8 +48,8 @@ describe('the spec\'s worked example: browse and Discover', () => {
         const testing = fake.addFileFromBytes(await image(99), { mime: 'image/png', domains: [MIMI_TESTING] });
 
         // 1. mirror my files and repository (empty for now), leaving mimi-testing out, and look first with a dry run
-        await request(app).put('/hydrus').send({ accessKey: KEY, mirrorDomains: [K.myFiles, K.repository] }).expect(201);
-        await request(app).post('/hydrus/sync').send({ dryRun: true }).expect(202);
+        await request(app).put('/api/hydrus').send({ accessKey: KEY, mirrorDomains: [K.myFiles, K.repository] }).expect(201);
+        await request(app).post('/api/hydrus/sync').send({ dryRun: true }).expect(202);
         await app.locals.hydrusSync.whenIdle();
         let totals = (await report()).totals;
         assert.equal(totals.created, 4);
@@ -99,19 +99,19 @@ describe('the spec\'s worked example: browse and Discover', () => {
         const [rated, retagged, saved, unseen] = downloads.map(hash => byHash.get(hash));
 
         // 5. rate one, fix the tags on another, save a third; Discover records a view for each item it showed
-        await request(app).patch('/user/media').send([
+        await request(app).patch('/api/user/media').send([
             { mediaID: rated.id, rating: 5, inc: { views: 1 } },
             { mediaID: retagged.id, inc: { views: 1 } },
             { mediaID: saved.id, inc: { views: 1 } },
         ]).expect(200);
-        await request(app).put(`/media/${retagged.id}?tags=${tags(['landscape', 'artist:2', 'sunset'])}`).expect(200);
-        await request(app).post('/collection').send({ name: 'keepers', media: [saved.id] }).expect(201);
+        await request(app).put(`/api/media/${retagged.id}?tags=${tags(['landscape', 'artist:2', 'sunset'])}`).expect(200);
+        await request(app).post('/api/collection').send({ name: 'keepers', media: [saved.id] }).expect(201);
 
         // 6. in Hydrus the user deletes the repository downloads, and a my files image nobody looked at
         for (const hash of [...downloads, mine[3]]) {
             fake.files.get(hash)!.domains = new Set([K.trash]);
         }
-        await request(app).post('/hydrus/sync').send({ dryRun: true }).expect(202);
+        await request(app).post('/api/hydrus/sync').send({ dryRun: true }).expect(202);
         await app.locals.hydrusSync.whenIdle();
         assert.equal((await report()).totals.pruned, 2, 'the dry run counts the prunable rows');
         await syncHydrus(app);
@@ -124,9 +124,9 @@ describe('the spec\'s worked example: browse and Discover', () => {
             assert.equal(await exists(kept.imageHash), true, 'kept by a view, a tag edit or a collection');
         }
         // the kept rows Hydrus no longer has show up as lost, and pruning blacklisted nothing
-        const lost = (await request(app).get('/media/unmounted').expect(200)).body;
+        const lost = (await request(app).get('/api/media/unmounted').expect(200)).body;
         assert.deepEqual(lost.items.map(node => node.id).sort(), [rated.id, retagged.id, saved.id].sort((a, b) => a - b));
-        assert.deepEqual((await request(app).get('/media/deleted').expect(200)).body, []);
+        assert.deepEqual((await request(app).get('/api/media/deleted').expect(200)).body, []);
         assert.deepEqual(await db.all('PRAGMA foreign_key_check'), []);
 
         // a pruned file that comes back gets a new row

@@ -8,6 +8,7 @@ import {
     updateCollection,
     deleteCollection,
 } from '../service/collectionService';
+import { API_PREFIX } from '../util/requestURL';
 
 // Behind requireDatabase (see app.ts). Authentication is per-route (not router.use), so a route can't become
 // protected or open by accident because of where it sits.
@@ -45,7 +46,7 @@ router.post('/', authenticate, async (req, res) => {
     const db = await req.app.locals.db;
     // req.body is undefined without a JSON body; the service rejects it with a 400
     const result = await createCollection(db, res.locals.user, req.body);
-    res.location(`/collection/${result.id}`).status(201).json(result);
+    res.location(`${API_PREFIX}/collection/${result.id}`).status(201).json(result);
 });
 
 /* Update a collection with the incoming data. */

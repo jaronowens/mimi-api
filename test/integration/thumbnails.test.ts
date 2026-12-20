@@ -21,7 +21,7 @@ describe('GET /thumbnails', () => {
     const entryNamed = (name: string) => entries.find(entry => entry.name === name);
     before(async () => {
         ({ app, db, thumbnails } = await createTestApp());
-        entries = (await request(app).get('/media').expect(200)).body.items;
+        entries = (await request(app).get('/api/media').expect(200)).body.items;
     });
     after(async () => {
         const leftovers = (await findFiles(thumbnails.dir)).filter(file => file.endsWith('.tmp'));
@@ -70,17 +70,17 @@ describe('GET /thumbnails', () => {
         const folder = hex.slice(0, 2);
         const wrongFolder = folder === '00' ? '01' : '00';
         const paths = [
-            '/thumbnails/nope.webp',
-            `/thumbnails/${folder}/${hex}-900.png`,
-            `/thumbnails/${folder}/${hex.toUpperCase()}-900.webp`,
-            `/thumbnails/${folder}/${hex}-900.webp/extra`,
-            `/thumbnails/${hex}-900.webp`,
-            `/thumbnails/${wrongFolder}/${hex}-900.webp`,
-            `/thumbnails/${folder}/${hex}-901.webp`,
-            `/thumbnails/${folder}/${hex}-900.webp.tmp`,
-            `/thumbnails/${folder}/${'0'.repeat(64)}-900.webp`,
-            '/thumbnails/../app.ts',
-            '/thumbnails/%2e%2e/%2e%2e/package.json',
+            '/api/thumbnails/nope.webp',
+            `/api/thumbnails/${folder}/${hex}-900.png`,
+            `/api/thumbnails/${folder}/${hex.toUpperCase()}-900.webp`,
+            `/api/thumbnails/${folder}/${hex}-900.webp/extra`,
+            `/api/thumbnails/${hex}-900.webp`,
+            `/api/thumbnails/${wrongFolder}/${hex}-900.webp`,
+            `/api/thumbnails/${folder}/${hex}-901.webp`,
+            `/api/thumbnails/${folder}/${hex}-900.webp.tmp`,
+            `/api/thumbnails/${folder}/${'0'.repeat(64)}-900.webp`,
+            '/api/thumbnails/../app.ts',
+            '/api/thumbnails/%2e%2e/%2e%2e/package.json',
         ];
         for (const url of paths) {
             const res = await request(app).get(url);
@@ -88,14 +88,14 @@ describe('GET /thumbnails', () => {
         }
         for (const name of ['RsniFBN.mp4', '2148362390_preview_success-small-flip.gif']) {
             const h = hexOf(entryNamed(name));
-            await request(app).get(`/thumbnails/${h.slice(0, 2)}/${h}-900.webp`).expect(404);
+            await request(app).get(`/api/thumbnails/${h.slice(0, 2)}/${h}-900.webp`).expect(404);
         }
     });
 
     it('answers 404 for media whose files are not mounted', async () => {
         const hex = 'ab'.repeat(32);
         await db.run(`INSERT INTO Media (type, isMounted, imageHash) VALUES ('local', 0, ?)`, [hex]);
-        const res = await request(app).get(`/thumbnails/ab/${hex}-900.webp`).expect(404).expect('Content-Type', /json/);
+        const res = await request(app).get(`/api/thumbnails/ab/${hex}-900.webp`).expect(404).expect('Content-Type', /json/);
         assert.match(res.body.error, /Not found/);
     });
 
@@ -138,7 +138,7 @@ describe('GET /thumbnails with a source deleted after sync', () => {
     });
 
     it('answers 404, and writes nothing', async () => {
-        const entry = (await request(app).get('/media').expect(200)).body.items[0];
+        const entry = (await request(app).get('/api/media').expect(200)).body.items[0];
         await fs.rm(path.join(dir, 'temp.jpg'));
         const before = thumbnails.stats.generated;
         await request(app).get(thumbnailPath(entry)).expect(404);
@@ -148,7 +148,7 @@ describe('GET /thumbnails with a source deleted after sync', () => {
 });
 
 describe('GET /thumbnails while the database is starting', () => {
-    const url = `/thumbnails/ab/${'ab'.repeat(32)}-900.webp`;
+    const url = `/api/thumbnails/ab/${'ab'.repeat(32)}-900.webp`;
 
     it('answers 503 with Retry-After until ready, then 404 for an unknown hash', async () => {
         const ready = deferred();

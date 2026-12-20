@@ -7,6 +7,7 @@ import { open } from 'sqlite';
 import { configureConnection, migrate } from '../../repository/schema';
 import { startup } from '../../service/startupService';
 import { createApp } from '../../app';
+import { API_PREFIX } from '../../util/requestURL';
 import { PerceptualHashJob } from '../../service/perceptualHashService';
 import { createThumbnailService, ThumbnailService } from '../../service/thumbnailService';
 import { ThumbnailJob } from '../../service/thumbnailJob';
@@ -33,6 +34,8 @@ const testThumbnailDir = (): string => path.join(testRoot(), `thumbnails-${++thu
  */
 const TEST_HOST = 'icb.test';
 const TEST_ORIGIN = `http://${TEST_HOST}`;
+/* The API's root on TEST_ORIGIN: every URL in a response starts with it (specs/23-api-route-prefix). */
+const TEST_BASE = `${TEST_ORIGIN}${API_PREFIX}`;
 
 /* `app` with supertest's 127.0.0.1:<port> Host replaced by TEST_HOST. Everything else (set, locals...) is the app's own. */
 const withStableHost = <T extends (req, res, next?) => unknown>(app: T): T => {
@@ -116,11 +119,11 @@ const tagsQuery = (tags: string[]): string => `tags=${encodeURIComponent(JSON.st
 
 /* Tags every fixture Media row with its tags from fixtures/tags.ts, through PUT /media/:id. Needs a synced app. */
 const tagFixtures = async (app) => {
-    const res = await request(app).get('/media').expect(200);
+    const res = await request(app).get('/api/media').expect(200);
     for (const entry of res.body.items) {
         const tags = FIXTURE_TAGS[entry.name];
         if (tags) {
-            await request(app).put(`/media/${entry.id}?${tagsQuery(tags)}`).expect(200);
+            await request(app).put(`/api/media/${entry.id}?${tagsQuery(tags)}`).expect(200);
         }
     }
 }
@@ -204,16 +207,16 @@ const DEFAULT_TEST_PIN = '0000';
  * users also show that it stays open once the server is in multi-user mode.
  */
 const createFixtureUsers = async (app) => {
-    await request(app).put('/user').send({ pin: DEFAULT_TEST_PIN }).expect(204);
+    await request(app).put('/api/user').send({ pin: DEFAULT_TEST_PIN }).expect(204);
     for (const { username, displayName, pin } of FIXTURE_USERS) {
-        await request(app).post('/user').send({ username, displayName, pin }).expect(201);
+        await request(app).post('/api/user').send({ username, displayName, pin }).expect(201);
     }
 }
 
 /* Logs in through POST /user/login and returns the token. `pin` defaults to the fixture user's (or the default user's). */
 const loginAs = async (app, username: string, pin?: string): Promise<string> => {
     const known = username === 'default' ? DEFAULT_TEST_PIN : FIXTURE_USERS.find(user => user.username === username)?.pin;
-    const res = await request(app).post('/user/login').send({ username, pin: pin ?? known }).expect(200);
+    const res = await request(app).post('/api/user/login').send({ username, pin: pin ?? known }).expect(200);
     return res.body.token;
 }
 
@@ -231,7 +234,7 @@ const createMultiUserApp = async (options = {}) => {
     for (const { username } of FIXTURE_USERS) {
         tokens[username] = await loginAs(app, username);
     }
-    const media: any[] = (await request(app).get('/media').set('Authorization', bearer(tokens[FIXTURE_USERS[0].username])).expect(200)).body.items;
+    const media: any[] = (await request(app).get('/api/media').set('Authorization', bearer(tokens[FIXTURE_USERS[0].username])).expect(200)).body.items;
     return { app, db, ...rest, tokens, media };
 }
 
@@ -243,7 +246,7 @@ const createMultiUserApp = async (options = {}) => {
  * Returns the created collections (the POST responses), keyed by collection name.
  */
 const createFixtureCollections = async (app, tokens: Record<string, string>) => {
-    const res = await request(app).get('/media').set('Authorization', bearer(Object.values(tokens)[0])).expect(200);
+    const res = await request(app).get('/api/media').set('Authorization', bearer(Object.values(tokens)[0])).expect(200);
     const idsByName = new Map<string, number>(res.body.items.map(entry => [entry.name, entry.id]));
     for (const group of SAME_MEDIA_FILES) {
         const id = group.map(name => idsByName.get(name)).find(id => id !== undefined);
@@ -262,7 +265,7 @@ const createFixtureCollections = async (app, tokens: Record<string, string>) => 
         if (!token) {
             throw new Error(`No token for ${collection.owner}, the owner of ${collection.name}`);
         }
-        const post = await request(app).post('/collection').set('Authorization', bearer(token)).send({
+        const post = await request(app).post('/api/collection').set('Authorization', bearer(token)).send({
             name: collection.name,
             description: collection.description,
             coverMediaID: idOf(collection.cover),
@@ -279,13 +282,13 @@ const createFixtureCollections = async (app, tokens: Record<string, string>) => 
  * loaned rows, so tests that need some run this after adding files to the fake. `headers` authenticate the linked user.
  */
 const syncHydrus = async (app, headers: Record<string, string> = {}): Promise<void> => {
-    await request(app).post('/hydrus/sync').set(headers).send({}).expect(202);
+    await request(app).post('/api/hydrus/sync').set(headers).send({}).expect(202);
     await app.locals.hydrusSync.whenIdle();
 }
 
 export {
     syncHydrus,
-    insertMountedTestMedia, TEST_ORIGIN,
+    insertMountedTestMedia, TEST_ORIGIN, TEST_BASE,
     FIXTURES_PATH, fixtureDirectories, createTestDb, createTestApp, testThumbnailDir, deferred, tagsQuery, tagFixtures,
     insertTagLink, insertTestMedia, insertLoanedTestMedia, insertTestUser, DEFAULT_TEST_PIN, createFixtureUsers, loginAs, bearer, createMultiUserApp, createFixtureCollections,
 };

@@ -9,6 +9,7 @@ import {
     updateSearch,
     deleteSearch,
 } from '../service/savedSearchService';
+import { API_PREFIX } from '../util/requestURL';
 
 // Behind requireDatabase (see app.ts). Authentication is per-route (not router.use), so a route can't become
 // protected or open by accident because of where it sits. Saved searches (specs/13-user-data) are named GET /media queries.
@@ -54,7 +55,7 @@ router.post('/', authenticate, async (req, res) => {
     const db = await req.app.locals.db;
     // req.body is undefined without a JSON body; the service rejects it with a 400
     const result = await createSearch(db, res.locals.user, req.body);
-    res.location(`/search/${result.id}`).status(201).json(result);
+    res.location(`${API_PREFIX}/search/${result.id}`).status(201).json(result);
 });
 
 /* Update a saved search with the incoming data. */

@@ -32,37 +32,37 @@ describe('worked example: tidying creators (specs/20-tag-namespaces)', () => {
     after(async () => { await db.close(); });
 
     const byTags = async (tags: unknown): Promise<number[]> =>
-        (await request(app).get(`/media?tags=${encodeURIComponent(JSON.stringify(tags))}`).expect(200)).body.items.map(item => item.id);
+        (await request(app).get(`/api/media?tags=${encodeURIComponent(JSON.stringify(tags))}`).expect(200)).body.items.map(item => item.id);
 
     it('1. GET /namespaces shows artist next to creator, the typos and the stray namespace', async () => {
-        const { body } = await request(app).get('/namespaces').expect(200);
+        const { body } = await request(app).get('/api/namespaces').expect(200);
         assert.deepEqual(body.map(row => row.namespace), ['2b (nier', 'artist', 'chacter', 'character', 'chracter', 'creator', 'series']);
         assert.deepEqual(body.find(row => row.namespace === 'artist'), { namespace: 'artist', tagCount: 7, mediaCount: 7 });
         assert.deepEqual(body.find(row => row.namespace === 'creator'), { namespace: 'creator', tagCount: 7, mediaCount: 7 });
     });
 
     it('2. GET /tags?namespace=artist lists the seven artist tags', async () => {
-        const { body } = await request(app).get('/tags?namespace=artist').expect(200);
+        const { body } = await request(app).get('/api/tags?namespace=artist').expect(200);
         assert.deepEqual(body, [...DUPLICATED, 'owler'].map(name => `artist:${name}`).sort());
     });
 
     it('3. PUT /namespaces/artist renames one tag and merges six', async () => {
-        await request(app).put('/namespaces/artist').send({ name: 'creator' }).expect(200, { namespace: 'creator', renamed: 1, merged: 6 });
-        await request(app).get('/tags?namespace=artist').expect(200, []);
-        const creators = (await request(app).get('/tags?namespace=creator').expect(200)).body;
+        await request(app).put('/api/namespaces/artist').send({ name: 'creator' }).expect(200, { namespace: 'creator', renamed: 1, merged: 6 });
+        await request(app).get('/api/tags?namespace=artist').expect(200, []);
+        const creators = (await request(app).get('/api/tags?namespace=creator').expect(200)).body;
         assert.deepEqual(creators, [...DUPLICATED, 'other', 'owler'].map(name => `creator:${name}`).sort());
-        assert.deepEqual((await request(app).get(`/media/${ids[6]}`).expect(200)).body.tags, ['creator:owler']);
-        assert.deepEqual((await request(app).get(`/media/${ids[0]}`).expect(200)).body.tags, ['creator:animeflux']);
+        assert.deepEqual((await request(app).get(`/api/media/${ids[6]}`).expect(200)).body.tags, ['creator:owler']);
+        assert.deepEqual((await request(app).get(`/api/media/${ids[0]}`).expect(200)).body.tags, ['creator:animeflux']);
     });
 
     it('4. the typo namespaces and the stray tag fold into character', async () => {
-        await request(app).put('/namespaces/chacter').send({ name: 'character' }).expect(200, { namespace: 'character', renamed: 0, merged: 1 });
-        await request(app).put('/namespaces/chracter').send({ name: 'character' }).expect(200, { namespace: 'character', renamed: 1, merged: 0 });
-        await request(app).put(`/tags/${encodeURIComponent('2b (nier:automata) (cosplay)')}`)
+        await request(app).put('/api/namespaces/chacter').send({ name: 'character' }).expect(200, { namespace: 'character', renamed: 0, merged: 1 });
+        await request(app).put('/api/namespaces/chracter').send({ name: 'character' }).expect(200, { namespace: 'character', renamed: 1, merged: 0 });
+        await request(app).put(`/api/tags/${encodeURIComponent('2b (nier:automata) (cosplay)')}`)
             .send({ name: 'character:2b (nier:automata)' }).expect(200);
-        const { body } = await request(app).get('/namespaces').expect(200);
+        const { body } = await request(app).get('/api/namespaces').expect(200);
         assert.deepEqual(body.map(row => row.namespace), ['character', 'creator', 'series']);
-        assert.deepEqual((await request(app).get(`/media/${ids[10]}`).expect(200)).body.tags, ['character:2b (nier:automata)']);
+        assert.deepEqual((await request(app).get(`/api/media/${ids[10]}`).expect(200)).body.tags, ['character:2b (nier:automata)']);
     });
 
     it('5. "-creator:*" finds the items with no creator tag, and "*:alfie" finds alfie in any namespace', async () => {

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { authenticate } from './middleware';
 import { login, createUser, getProfile, updateUser } from '../service/userService';
+import { API_PREFIX } from '../util/requestURL';
 
 // Behind requireDatabase (see app.ts). Authentication is per-route (not router.use), so a route can't become
 // protected or open by accident because of where it sits.
@@ -22,7 +23,7 @@ router.post('/', async (req, res) => {
     const db = await req.app.locals.db;
     // req.body is undefined without a JSON body; the service rejects it with a 400
     const result = await createUser(db, req.body);
-    res.location('/user').status(201).json(result);
+    res.location(`${API_PREFIX}/user`).status(201).json(result);
 });
 
 /* GET the current user's profile: { username, displayName, hasPin }. */

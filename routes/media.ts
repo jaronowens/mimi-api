@@ -4,6 +4,7 @@ import { searchMediaNodes, getMediaDetail, getUnmountedMediaNodes, addLocalFile,
 import { deleteMedia, parseDeleteBody, listDeleted, restoreHash } from '../service/mediaDeletionService';
 import { authenticate, parseId } from './middleware';
 import type { AddMediaResponse, BlacklistedMediaError, DeleteMediaResponse, RestoreMediaResponse } from '../api-types/media';
+import { API_PREFIX } from '../util/requestURL';
 
 // Every route here sits behind requireDatabase (see app.ts), so startup sync has finished before any of them run.
 // Handlers are async and let errors through: Express 5 sends a rejected promise to the error handler in app.ts.
@@ -93,7 +94,7 @@ router.post('/', authenticate, async (req, res) => {
     // answered here, after addLocalFile's transaction committed: throwing inside it would roll back the Local row
     if (result.blacklisted === true) {
         res.status(409).json({
-            error: `This file's media was deleted (hash ${result.imageHash}). Restore it with DELETE /media/deleted/${result.imageHash}`,
+            error: `This file's media was deleted (hash ${result.imageHash}). Restore it with DELETE ${API_PREFIX}/media/deleted/${result.imageHash}`,
             imageHash: result.imageHash,
         } satisfies BlacklistedMediaError);
         return;

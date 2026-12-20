@@ -29,6 +29,7 @@ import { parseJsonStringArray, parseMediaSearch, INCLUDE_PARAMS } from '../util/
 import { withTransaction } from '../util/transaction';
 import { chunk } from '../util/chunk';
 import type { HydrusFileSearch, HydrusItemStatus } from '../api-types/hydrus';
+import { API_PREFIX } from '../util/requestURL';
 
 const SEARCH_KEYS: string[] = ['domain', 'tags', 'sort', 'count', 'offset', ...INCLUDE_PARAMS];
 const DEFAULT_COUNT: number = 100;
@@ -169,7 +170,7 @@ const openHydrusFile = async (db, factory: HydrusClientFactory, rawHash: string,
     const hash = rawHash.toLowerCase();
     const connection = await getHydrusConnection(db);
     if (!IDENTITY_HASH.test(hash) || !connection || !(await getHydrusFileByHash(db, hash))) {
-        throw createError(404, `Not found: /hydrus/files/${rawHash}`);
+        throw createError(404, `Not found: ${API_PREFIX}/hydrus/files/${rawHash}`);
     }
     try {
         return await factory(connection).getFile(hash, { range, signal });
@@ -319,7 +320,7 @@ const buyMedia = async (db, factory: HydrusClientFactory, directories: Directory
     const ids = parseMediaIDList(parseBody(body, ['media']).media, MAX_BUY_BATCH);
     const connection = await requireConnection(db);
     if (!connection.importDirectory) {
-        throw createError(400, 'Set importDirectory on the Hydrus connection (PUT /hydrus) before buying');
+        throw createError(400, `Set importDirectory on the Hydrus connection (PUT ${API_PREFIX}/hydrus) before buying`);
     }
     const directory = directories.find(item => item.name === connection.importDirectory);
     if (!directory) {

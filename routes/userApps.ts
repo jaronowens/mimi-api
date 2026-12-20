@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { authenticate } from './middleware';
 import { listApps, installOrUpdateApp, reorderApps, uninstallApp, parsePurge } from '../service/appService';
+import { API_PREFIX } from '../util/requestURL';
 
 // Mounted at /user/apps, behind requireDatabase (see app.ts). A user's installed apps (specs/13-user-data).
 // Authentication is per-route (not router.use), so a route can't become protected or open by accident because of
@@ -33,7 +34,7 @@ router.put('/:appID', authenticate, async (req, res) => {
     // req.body is undefined without a JSON body; the service rejects it with a 400
     const { app, created } = await installOrUpdateApp(db, res.locals.user, req.params.appID, req.body);
     if (created) {
-        res.location(`/user/apps/${app.appID}`).status(201);
+        res.location(`${API_PREFIX}/user/apps/${app.appID}`).status(201);
     }
     res.json(app);
 });

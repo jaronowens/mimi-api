@@ -6,13 +6,14 @@ import {
 } from '../repository/tags';
 import { mediaExists, markTagsEdited } from '../repository/media';
 import { withTransaction } from '../util/transaction';
+import { API_PREFIX } from '../util/requestURL';
 import { isHydrusOnline } from './fileSource';
 import { normalizeTag, checkNewTagName, assertAllowedTagName } from '../util/tags';
 import { renameTagInSavedSearches } from './savedSearchService';
 import { onTagRenamed, beforeTagMerged, beforeTagDeleted, onMediaTagsChanged } from './rankService';
 
-/* Where a tag can be fetched. Relative, like the routes themselves. */
-const tagURL = (name: string): string => `/tags/${encodeURIComponent(name)}`;
+/* Where a tag can be fetched: a path on the API's host, under API_PREFIX. */
+const tagURL = (name: string): string => `${API_PREFIX}/tags/${encodeURIComponent(name)}`;
 
 const tagRef = (name: string): TagRef => ({ name, url: tagURL(name) });
 

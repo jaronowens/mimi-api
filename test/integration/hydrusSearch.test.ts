@@ -21,17 +21,17 @@ describe('GET /hydrus/files', () => {
     beforeEach(async () => {
         fake = new FakeHydrus();
         ({ app, db } = await createTestApp({ hydrus: fake }));
-        await request(app).put('/hydrus').send({ accessKey: KEY, mirrorDomains: [K.myFiles] }).expect(201);
+        await request(app).put('/api/hydrus').send({ accessKey: KEY, mirrorDomains: [K.myFiles] }).expect(201);
     });
     afterEach(async () => {
         await app.locals.hydrusSync.whenIdle();
         await db.close();
     });
 
-    const search = (query = '') => request(app).get(`/hydrus/files${query ? `?${query}` : ''}`);
+    const search = (query = '') => request(app).get(`/api/hydrus/files${query ? `?${query}` : ''}`);
     const mediaCount = async () => (await db.get('SELECT COUNT(*) AS n FROM Media')).n;
     const sync = async () => {
-        await request(app).post('/hydrus/sync').send({}).expect(202);
+        await request(app).post('/api/hydrus/sync').send({}).expect(202);
         await app.locals.hydrusSync.whenIdle();
     };
     const firstLocal = () => db.get('SELECT id, imageHash FROM Media WHERE isMounted = 1 ORDER BY id LIMIT 1');
@@ -90,7 +90,7 @@ describe('GET /hydrus/files', () => {
     });
 
     it('searches one domain, and refuses anything that isn\'t a local file domain', async () => {
-        await request(app).put('/hydrus').send({ mirrorDomains: null }).expect(200);
+        await request(app).put('/api/hydrus').send({ mirrorDomains: null }).expect(200);
         fake.addFile(h(1), { domains: [K.repository] });
         fake.addFile(h(2), { domains: [K.myFiles] });
         fake.addFile(h(3), { domains: [K.trash] });
@@ -141,7 +141,7 @@ describe('GET /hydrus/files', () => {
         await insertTagLink(db, local.id, 'to push');
         fake.addFile(local.imageHash);
         const release = fake.blockNext('addTags');
-        await request(app).post('/hydrus/sync').send({ media: [local.id] }).expect(202);
+        await request(app).post('/api/hydrus/sync').send({ media: [local.id] }).expect(202);
         while (fake.callsTo('addTags').length === 0) {
             await new Promise(resolve => setTimeout(resolve, 5));
         }
@@ -155,7 +155,7 @@ describe('GET /hydrus/files', () => {
     it('answers 404 with no connection and 502 when Hydrus can\'t be reached', async () => {
         fake.failNext('searchFiles', new HydrusUnreachableError('fake Hydrus is unreachable'));
         await search().expect(502);
-        await request(app).delete('/hydrus').expect(204);
+        await request(app).delete('/api/hydrus').expect(204);
         await search().expect(404);
     });
 });

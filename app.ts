@@ -1,12 +1,10 @@
 import createError, { HttpError } from 'http-errors';
 import express, { Request, Response, NextFunction } from 'express';
-import * as path from 'node:path';
 import cookieParser from 'cookie-parser';
 import logger from 'morgan';
 import cors from 'cors';
 import { Database } from 'sqlite';
 
-import indexRouter from './routes/index';
 import collectionRouter from './routes/collection';
 import externalRouter from './routes/external';
 import mediaRouter from './routes/media';
@@ -26,7 +24,7 @@ import { PerceptualHashJob } from './service/perceptualHashService';
 import { ThumbnailService } from './service/thumbnailService';
 import { ThumbnailJob } from './service/thumbnailJob';
 import { thumbnailFallback } from './routes/thumbnails';
-import { requestBase } from './util/requestURL';
+import { API_PREFIX, requestBase } from './util/requestURL';
 import { createHydrusClient, HydrusClientFactory } from './service/hydrusClient';
 import { createHydrusSyncJob, HydrusSyncJob } from './service/hydrusSyncJob';
 import { createHydrusAvailability, registerHydrusAvailability, HydrusAvailability } from './service/hydrusAvailability';
@@ -53,12 +51,17 @@ type AppOptions = {
  *
  * - `db`: an open sqlite connection, or the promise for one. Routes get it with `await req.app.locals.db`,
  *   so a request that arrives before the connection is open waits for it, and gets a 500 if opening failed.
+ * Everything it serves is under API_PREFIX (`/api`, specs/23-api-route-prefix): the routes, the thumbnail cache and the
+ * media directories (`/api/files/<name>/<file>`). Anything outside it answers the JSON 404, leaving the rest of the
+ * origin for a front end.
+ *
  * - `directories`: the `{ name, path }` entries to serve files from, as in directories.json.
  * - `ready`: settles when startup sync finishes: resolves once the database is ready, rejects if startup fails.
- *   Until then `/collection`, `/media`, `/tags`, `/namespaces`, `/user`, `/apps`, `/search` and `/rank` and `/hydrus` answer 503 (see routes/middleware.ts), and `GET /status` reports the state.
+ *   Until then `/api/collection`, `/api/media`, `/api/tags`, `/api/namespaces`, `/api/user`, `/api/apps`, `/api/search`,
+ *   `/api/rank` and `/api/hydrus` answer 503 (see routes/middleware.ts), and `GET /api/status` reports the state.
  * - `perceptualHashing`: the background perceptual hash job (service/perceptualHashService.ts), if there is one.
  *   `GET /status` reports its progress and `POST /media` triggers it for new images. The caller starts it.
- * - `thumbnails`: the thumbnail cache (service/thumbnailService.ts). `/thumbnails` serves its folder, and makes a
+ * - `thumbnails`: the thumbnail cache (service/thumbnailService.ts). `/api/thumbnails` serves its folder, and makes a
  *   thumbnail on the first request for it.
  * - `thumbnailJob`: the background job that makes thumbnails ahead of requests (service/thumbnailJob.ts), if there is one.
  *   The caller starts it.
@@ -89,10 +92,6 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
   // Express 5 defaults to the 'simple' parser; 'extended' keeps nested queries like ?a[b]=1
   app.set('query parser', 'extended');
 
-  // view engine setup
-  app.set('views', path.join(__dirname, 'views'));
-  app.set('view engine', 'pug');
-
   // request logging is noise in test output
   if (process.env.NODE_ENV !== 'test') {
     app.use(logger('dev'));
@@ -103,7 +102,6 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
   app.use(express.json({ limit: '2mb', strict: false }));
   app.use(express.urlencoded({ extended: false }));
   app.use(cookieParser());
-  app.use(express.static(path.join(__dirname, 'public')));
 
   app.locals.db = db;
   app.locals.directories = validDirectories;
@@ -130,39 +128,42 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
     },
   );
 
-  // Thumbnails: files already made are served statically, anything else falls through to the fallback, which makes
-  // it. Before the directory mounts: isValidDirectoryName rejects "thumbnails", so no directory can take this path.
-  app.use('/thumbnails', express.static(thumbnails.dir, { maxAge: '1y', immutable: true, index: false, fallthrough: true }));
-  app.use('/thumbnails', thumbnailFallback);
+  // Everything the API serves is mounted on this router, under API_PREFIX. Paths below are relative to it.
+  const api = express.Router();
 
-  // set up CDN
+  // Thumbnails: files already made are served statically, anything else falls through to the fallback, which makes it
+  api.use('/thumbnails', express.static(thumbnails.dir, { maxAge: '1y', immutable: true, index: false, fallthrough: true }));
+  api.use('/thumbnails', thumbnailFallback);
+
+  // Media directories, under their own segment so no directory name can shadow a route or the thumbnail cache
   validDirectories.forEach(directory => {
-    app.use(`/${directory.name}`, express.static(directory.path));
+    api.use(`/files/${directory.name}`, express.static(directory.path));
   });
 
   // Routes
-  app.use('/', indexRouter);
-  app.use('/collection', requireDatabase, collectionRouter);
-  app.use('/external', externalRouter);
-  app.use('/media', requireDatabase, mediaRouter);
-  app.use('/status', statusRouter);
-  app.use('/tags', requireDatabase, tagsRouter);
-  app.use('/namespaces', requireDatabase, namespacesRouter);
+  api.use('/collection', requireDatabase, collectionRouter);
+  api.use('/external', externalRouter);
+  api.use('/media', requireDatabase, mediaRouter);
+  api.use('/status', statusRouter);
+  api.use('/tags', requireDatabase, tagsRouter);
+  api.use('/namespaces', requireDatabase, namespacesRouter);
   // /user/media and /user/apps come before /user so its routes can't shadow them
-  app.use('/user/media', requireDatabase, userMediaRouter);
-  app.use('/user/apps', requireDatabase, userAppsRouter);
-  app.use('/user', requireDatabase, userRouter);
-  app.use('/apps', requireDatabase, appsRouter);
-  app.use('/search', requireDatabase, searchRouter);
-  app.use('/rank', requireDatabase, rankRouter);
-  app.use('/hydrus', requireDatabase, hydrusRouter);
+  api.use('/user/media', requireDatabase, userMediaRouter);
+  api.use('/user/apps', requireDatabase, userAppsRouter);
+  api.use('/user', requireDatabase, userRouter);
+  api.use('/apps', requireDatabase, appsRouter);
+  api.use('/search', requireDatabase, searchRouter);
+  api.use('/rank', requireDatabase, rankRouter);
+  api.use('/hydrus', requireDatabase, hydrusRouter);
 
-  // catch 404 and forward to error handler
+  app.use(API_PREFIX, api);
+
+  // catch 404 and forward to error handler: unknown /api paths, and everything outside /api
   app.use((req: Request, res: Response, next: NextFunction) => {
     next(createError(404, `Not found: ${req.method} ${req.path}`));
   });
 
-  // error handler: the pug error page for the home page, JSON for everything else.
+  // error handler: always JSON.
   // Express only treats a handler with four parameters as an error handler.
   app.use((err: HttpError, req: Request, res: Response, next: NextFunction) => {
     if (res.headersSent) {
@@ -180,13 +181,6 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
       res.set(err.headers);
     }
     res.status(status);
-
-    if (req.path === '/') {
-      // only provide the error in development
-      res.locals.message = err.message;
-      res.locals.error = isDevelopment ? err : {};
-      return res.render('error');
-    }
     res.json({ error: err.message, ...(isDevelopment ? { stack: err.stack } : {}) } satisfies ApiError);
   });
 

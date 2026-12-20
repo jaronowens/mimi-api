@@ -20,8 +20,8 @@ describe('GET /media over local and loaned rows', () => {
         await db.close();
     });
 
-    const connect = () => request(app).put('/hydrus').send({ accessKey: KEY }).expect(201);
-    const page = async (qs = '') => (await request(app).get(`/media${qs ? `?${qs}` : ''}`).expect(200)).body;
+    const connect = () => request(app).put('/api/hydrus').send({ accessKey: KEY }).expect(201);
+    const page = async (qs = '') => (await request(app).get(`/api/media${qs ? `?${qs}` : ''}`).expect(200)).body;
     const ids = async (qs = '') => (await page(qs)).items.map(node => node.id);
 
     it('answers { total, items }, with loaned rows only while there is a connection, and never calls Hydrus', async () => {
@@ -62,7 +62,7 @@ describe('GET /media over local and loaned rows', () => {
         assert.deepEqual([body.total, body.items.length], [total, 4]);
 
         for (const bad of ['count=501', 'count=0', 'offset=-1', 'offset=1.5', 'offset=x', 'offset=', 'offset=1&offset=2']) {
-            await request(app).get(`/media?${bad}`).expect(400);
+            await request(app).get(`/api/media?${bad}`).expect(400);
         }
     });
 
@@ -71,7 +71,7 @@ describe('GET /media over local and loaned rows', () => {
         const [a, b] = await insertLoanedTestMedia(db, 2);
         await insertTagLink(db, a.id, 'loaned tag');
         await insertTagLink(db, b.id, 'loaned tag');
-        await request(app).patch('/user/media').send([{ mediaID: a.id, rating: 4 }, { mediaID: localIDs[0], rating: 4 }]).expect(200);
+        await request(app).patch('/api/user/media').send([{ mediaID: a.id, rating: 4 }, { mediaID: localIDs[0], rating: 4 }]).expect(200);
         const tags = encodeURIComponent(JSON.stringify(['loaned tag']));
         assert.deepEqual(await page(`tags=${tags}&count=1`), { total: 2, items: [(await page(`tags=${tags}`)).items[0]] });
         const rated = await page('rating=4&count=1&include=user');
@@ -86,8 +86,8 @@ describe('GET /media over local and loaned rows', () => {
         assert.deepEqual(await ids('fileSource=local&count=500'), localIDs);
         assert.deepEqual(await ids('fileSource=hydrus'), loaned);
         assert.equal((await page('fileSource=hydrus')).total, 2);
-        await request(app).get('/media?fileSource=both').expect(400);
-        await request(app).delete('/hydrus').expect(204);
+        await request(app).get('/api/media?fileSource=both').expect(400);
+        await request(app).delete('/api/hydrus').expect(204);
         assert.deepEqual(await ids('fileSource=hydrus'), [], 'no connection: no loaned files');
     });
 
@@ -104,9 +104,9 @@ describe('GET /media over local and loaned rows', () => {
         assert.deepEqual(await ids(`domain=${K.myFiles},${K.repository}`), [localIDs[0], inMine.id, inRepo.id, inBoth.id]);
         assert.deepEqual(await ids(`domain=${K.repository}&fileSource=hydrus`), [inRepo.id, inBoth.id]);
         assert.deepEqual(await ids('domain=unknown-key'), []);
-        await request(app).get('/media?domain=').expect(400);
+        await request(app).get('/api/media?domain=').expect(400);
 
-        await request(app).delete('/hydrus').expect(204);
+        await request(app).delete('/api/hydrus').expect(204);
         assert.deepEqual(await ids(`domain=${K.repository}`), [], 'no connection: no Hydrus domains');
     });
 
@@ -131,40 +131,40 @@ describe('GET /media over local and loaned rows', () => {
     it('applies the file-source rule to hash: 404 only when the row has no file', async () => {
         const [loaned] = await insertLoanedTestMedia(db, 1);
         const [gone] = await insertLoanedTestMedia(db, 1, { inHydrus: false });
-        await request(app).get(`/media?hash=${loaned.hash}`).expect(404);
+        await request(app).get(`/api/media?hash=${loaned.hash}`).expect(404);
         await connect();
         assert.deepEqual(await ids(`hash=${loaned.hash}`), [loaned.id]);
-        await request(app).get(`/media?hash=${gone.hash}`).expect(404);
+        await request(app).get(`/api/media?hash=${gone.hash}`).expect(404);
         assert.deepEqual(await page(`hash=${loaned.hash}&fileSource=local`), { total: 0, items: [] }, 'ruled out by a filter: empty, not 404');
         assert.deepEqual(await page(`hash=${loaned.hash}&offset=1`), { total: 1, items: [] });
     });
 
     it('pages GET /media/unmounted', async () => {
         await db.run('UPDATE Media SET isMounted = 0 WHERE id IN (?, ?, ?)', localIDs.slice(0, 3));
-        let body = (await request(app).get('/media/unmounted').expect(200)).body;
+        let body = (await request(app).get('/api/media/unmounted').expect(200)).body;
         assert.equal(body.total, 3);
         assert.deepEqual(body.items.map(node => node.id), localIDs.slice(0, 3));
-        body = (await request(app).get('/media/unmounted?count=1&offset=1').expect(200)).body;
+        body = (await request(app).get('/api/media/unmounted?count=1&offset=1').expect(200)).body;
         assert.deepEqual([body.total, body.items.map(node => node.id)], [3, [localIDs[1]]]);
         for (const bad of ['count=501', 'offset=-1', 'tags=[]', 'include=user', 'sort=id']) {
-            await request(app).get(`/media/unmounted?${bad}`).expect(400);
+            await request(app).get(`/api/media/unmounted?${bad}`).expect(400);
         }
     });
 
     describe('saved searches', () => {
-        const save = async (query: object) => (await request(app).post('/search').send({ name: `s${Math.random()}`, query })).body;
+        const save = async (query: object) => (await request(app).post('/api/search').send({ name: `s${Math.random()}`, query })).body;
 
         it('runs paged, takes offset per run, and refuses to save it', async () => {
             await connect();
             const loaned = (await insertLoanedTestMedia(db, 3)).map(row => row.id);
             const saved = await save({ fileSource: 'hydrus', count: '2' });
             assert.deepEqual(saved.query, { fileSource: 'hydrus', count: '2' });
-            let body = (await request(app).get(`/search/${saved.id}/media`).expect(200)).body;
+            let body = (await request(app).get(`/api/search/${saved.id}/media`).expect(200)).body;
             assert.deepEqual([body.total, body.items.map(node => node.id)], [3, loaned.slice(0, 2)]);
-            body = (await request(app).get(`/search/${saved.id}/media?offset=2`).expect(200)).body;
+            body = (await request(app).get(`/api/search/${saved.id}/media?offset=2`).expect(200)).body;
             assert.deepEqual(body.items.map(node => node.id), [loaned[2]]);
-            await request(app).post('/search').send({ name: 'with offset', query: { offset: '5' } }).expect(400);
-            await request(app).post('/search').send({ name: 'too many', query: { count: '501' } }).expect(400);
+            await request(app).post('/api/search').send({ name: 'with offset', query: { offset: '5' } }).expect(400);
+            await request(app).post('/api/search').send({ name: 'too many', query: { count: '501' } }).expect(400);
         });
 
         it('saves domain and newest, and runs a stored count over the cap as the cap', async () => {
@@ -172,7 +172,7 @@ describe('GET /media over local and loaned rows', () => {
             assert.deepEqual(saved.query, { domain: `${K.repository},${K.myFiles}`, sort: 'newest' });
             const old = await save({});
             await db.run('UPDATE SavedSearches SET query = ? WHERE id = ?', [JSON.stringify({ count: '9999' }), old.id]);
-            const body = (await request(app).get(`/search/${old.id}/media`).expect(200)).body;
+            const body = (await request(app).get(`/api/search/${old.id}/media`).expect(200)).body;
             assert.equal(body.items.length, Math.min(500, body.total));
         });
     });
@@ -188,9 +188,9 @@ describe('GET /media over local and loaned rows', () => {
             }
         }
         const tags = encodeURIComponent(JSON.stringify(['mirror a']));
-        const matchup = (await request(app).get(`/rank/matchup?tags=${tags}`).expect(200)).body;
+        const matchup = (await request(app).get(`/api/rank/matchup?tags=${tags}`).expect(200)).body;
         assert.deepEqual([matchup.left.id, matchup.right.id].sort((a, b) => a - b), loaned.map(row => row.id));
-        await request(app).delete('/hydrus').expect(204);
-        await request(app).get(`/rank/matchup?tags=${tags}`).expect(409);
+        await request(app).delete('/api/hydrus').expect(204);
+        await request(app).get(`/api/rank/matchup?tags=${tags}`).expect(409);
     });
 });

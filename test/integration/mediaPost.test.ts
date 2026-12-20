@@ -19,7 +19,7 @@ describe('POST /media', () => {
         await fs.copyFile(path.join(FIXTURES_PATH, fixture), target);
         return target;
     };
-    const post = (body: object) => request(app).post('/media').send(body);
+    const post = (body: object) => request(app).post('/api/media').send(body);
     const localRows = () => db.all('SELECT id, name, size, mtimeMs, imageHash, mediaID FROM Local ORDER BY id');
 
     before(async () => {
@@ -41,7 +41,7 @@ describe('POST /media', () => {
         checkerID = res.body.id;
         assert.deepEqual(Object.keys(res.body), ['id']);
 
-        const media = (await request(app).get(`/media/${checkerID}`).expect(200)).body;
+        const media = (await request(app).get(`/api/media/${checkerID}`).expect(200)).body;
         assert.equal(media.name, 'checker-b.jpg');
         assert.deepEqual([media.width, media.height], [40, 40]);
         assert.match(media.imageHash, /^[0-9a-f]{64}$/);
@@ -50,7 +50,7 @@ describe('POST /media', () => {
         // the URL is served from the mounted directory
         await request(app).get(new URL(media.imageURL).pathname).expect(200).expect('Content-Type', 'image/jpeg');
 
-        const list = (await request(app).get('/media').expect(200)).body.items;
+        const list = (await request(app).get('/api/media').expect(200)).body.items;
         assert.deepEqual(list.map(entry => entry.id), [checkerID]);
     });
 
@@ -65,7 +65,7 @@ describe('POST /media', () => {
         const filepath = await addFile('checker-b.jpg', 'checker-b-copy.jpg');
         const res = await post({ filepath }).expect(200);
         assert.deepEqual(res.body, { id: checkerID });
-        const media = (await request(app).get(`/media/${checkerID}`).expect(200)).body;
+        const media = (await request(app).get(`/api/media/${checkerID}`).expect(200)).body;
         assert.deepEqual(media.files.map(file => file.name), ['checker-b.jpg', 'checker-b-copy.jpg']);
     });
 
@@ -79,21 +79,21 @@ describe('POST /media', () => {
         const res = await post({ filepath }).expect(200);
         assert.deepEqual(res.body, { id: lastID });
 
-        const media = (await request(app).get(`/media/${lastID}`).expect(200)).body;
+        const media = (await request(app).get(`/api/media/${lastID}`).expect(200)).body;
         assert.equal(media.isMounted, true);
         assert.equal(media.name, 'scene-a.png');
         assert.deepEqual(media.tags, ['old-tag']);
-        await request(app).get('/media/unmounted').expect(200, { total: 0, items: [] });
+        await request(app).get('/api/media/unmounted').expect(200, { total: 0, items: [] });
     });
 
     it('accepts an uppercase extension, storing it in lowercase', async () => {
         const filepath = await addFile('upper-case.JPG');
         const { id } = (await post({ filepath }).expect(201)).body;
-        const media = (await request(app).get(`/media/${id}`).expect(200)).body;
+        const media = (await request(app).get(`/api/media/${id}`).expect(200)).body;
         assert.equal(media.name, 'upper-case.JPG');
         assert.equal(media.extension, 'jpg');
         assert.deepEqual([media.width, media.height], [36, 24]);
-        assert.match(new URL(media.previewURL).pathname, /^\/thumbnails\//);
+        assert.match(new URL(media.previewURL).pathname, /^\/api\/thumbnails\//);
     });
 
     it('handles concurrent requests without nesting transactions', async () => {

@@ -14,9 +14,12 @@ import { withTransaction } from "../util/transaction";
 /* Files inspected at once, so header reads overlap. */
 const INSPECT_CONCURRENCY: number = 8;
 
-/* The URL path a file is served at: /<directory name>/<file name>, each part encoded. The host is added per request. */
+/*
+ * The path a file is served at, relative to the API root: /files/<directory name>/<file name>, each part encoded. The
+ * host and API_PREFIX are added per request (util/requestURL.ts).
+ */
 const filePath = (directoryName: string, fileName: string): string =>
-    `/${encodeURIComponent(directoryName)}/${encodeURIComponent(fileName)}`;
+    `/files/${encodeURIComponent(directoryName)}/${encodeURIComponent(fileName)}`;
 
 /* Constructors */
 const initializeLocalNode = (directoryName: string, directoryPath: string, fileName: string, size: number, mtimeMs: number) => {

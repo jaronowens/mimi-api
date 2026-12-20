@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import request from 'supertest';
-import { createTestApp, FIXTURES_PATH, fixtureDirectories, TEST_ORIGIN, syncHydrus } from '../helpers';
+import { createTestApp, FIXTURES_PATH, fixtureDirectories, TEST_BASE, syncHydrus } from '../helpers';
 import { FakeHydrus, HYDRUS_KEYS as K } from '../helpers/fakeHydrus';
 import { startup } from '../../service/startupService';
 
@@ -22,7 +22,7 @@ describe('buying loaned media', () => {
         const fakeJob = { trigger: () => { triggers++; }, status: () => ({ state: 'idle', done: 0, total: 0 }), whenIdle: async () => {} };
         // no startup sync: the fixture images serve as Hydrus's files here, and must not be local media too
         ({ app, db } = await createTestApp({ hydrus: fake, sync: false, directories, perceptualHashing: () => fakeJob as any }));
-        await request(app).put('/hydrus').send({ accessKey: KEY, importDirectory: 'imports' }).expect(201);
+        await request(app).put('/api/hydrus').send({ accessKey: KEY, importDirectory: 'imports' }).expect(201);
     });
     afterEach(async () => {
         await app.locals.hydrusSync.whenIdle();
@@ -34,16 +34,16 @@ describe('buying loaned media', () => {
     const loan = async (...files: { bytes: Buffer, mime: string, tags?: string[] }[]): Promise<any[]> => {
         const hashes = files.map(({ bytes, mime, tags = [] }) => fake.addFileFromBytes(bytes, { mime, tags: { [K.myTags]: tags } }));
         await syncHydrus(app);
-        const res = await request(app).get('/hydrus/files').expect(200);
+        const res = await request(app).get('/api/hydrus/files').expect(200);
         return hashes.map(hash => res.body.items.find(item => item.imageHash === hash));
     };
-    const buy = (media: unknown) => request(app).post('/hydrus/files/buy').send({ media });
+    const buy = (media: unknown) => request(app).post('/api/hydrus/files/buy').send({ media });
     const filesInImports = () => fs.readdirSync(importDir).sort();
 
     it('writes the file as <hash>.<extension> and mounts the same row, keeping its data', async () => {
         const [node] = await loan({ bytes: fixture('checker-b.jpg'), mime: 'image/jpeg', tags: ['cat'] });
-        await request(app).patch('/user/media').send([{ mediaID: node.id, rating: 4 }]).expect(200);
-        const collection = (await request(app).post('/collection').send({ name: 'keep', media: [node.id] }).expect(201)).body;
+        await request(app).patch('/api/user/media').send([{ mediaID: node.id, rating: 4 }]).expect(200);
+        const collection = (await request(app).post('/api/collection').send({ name: 'keep', media: [node.id] }).expect(201)).body;
 
         const res = await buy([node.id]).expect(200);
         assert.deepEqual(res.body, { results: [{ id: node.id, status: 'bought' }] });
@@ -51,15 +51,15 @@ describe('buying loaned media', () => {
         assert.deepEqual(fs.readFileSync(path.join(importDir, `${node.imageHash}.jpg`)), fixture('checker-b.jpg'));
         assert.equal(triggers, 1, 'the perceptual hash job is started');
 
-        const detail = (await request(app).get(`/media/${node.id}?include=user`).expect(200)).body;
+        const detail = (await request(app).get(`/api/media/${node.id}?include=user`).expect(200)).body;
         assert.equal(detail.fileSource, 'local');
         assert.equal(detail.isMounted, true);
-        assert.equal(detail.imageURL, `${TEST_ORIGIN}/imports/${node.imageHash}.jpg`);
+        assert.equal(detail.imageURL, `${TEST_BASE}/files/imports/${node.imageHash}.jpg`);
         assert.deepEqual(detail.tags, ['cat']);
         assert.equal(detail.user.rating, 4);
-        assert.deepEqual((await request(app).get(`/collection/${collection.id}`).expect(200)).body.media.map(item => item.id), [node.id]);
-        await request(app).get(`/imports/${node.imageHash}.jpg`).expect(200);
-        assert.ok((await request(app).get('/media').expect(200)).body.items.some(item => item.id === node.id));
+        assert.deepEqual((await request(app).get(`/api/collection/${collection.id}`).expect(200)).body.media.map(item => item.id), [node.id]);
+        await request(app).get(`/api/files/imports/${node.imageHash}.jpg`).expect(200);
+        assert.ok((await request(app).get('/api/media').expect(200)).body.items.some(item => item.id === node.id));
         assert.ok(await db.get('SELECT 1 FROM HydrusFiles WHERE mediaID = ?', [node.id]), 'HydrusFiles stays');
         assert.equal((await db.get('SELECT type FROM Media WHERE id = ?', [node.id])).type, 'Local',
             'a bought row is kept by the mirror (specs/19-hydrus-mirror)');
@@ -112,7 +112,7 @@ describe('buying loaned media', () => {
         while (fake.callsTo('getFile').length === 0) {
             await new Promise(resolve => setTimeout(resolve, 5));
         }
-        await request(app).delete(`/media/${node.id}`).expect(204);
+        await request(app).delete(`/api/media/${node.id}`).expect(204);
         release();
         const res = await pending;
         assert.equal(res.body.results[0].status, 'failed');
@@ -124,23 +124,23 @@ describe('buying loaned media', () => {
         const [node] = await loan({ bytes: fixture('checker-b.jpg'), mime: 'image/jpeg' });
         await buy([]).expect(400);
         await buy(Array.from({ length: 101 }, (_, i) => i + 1)).expect(400);
-        await request(app).post('/hydrus/files/buy').send({ media: [node.id], extra: 1 }).expect(400);
+        await request(app).post('/api/hydrus/files/buy').send({ media: [node.id], extra: 1 }).expect(400);
 
-        await request(app).put('/hydrus').send({ importDirectory: 'nope' }).expect(400);
-        await request(app).put('/hydrus').send({ importDirectory: 5 }).expect(400);
-        await request(app).put('/hydrus').send({ importDirectory: null }).expect(200);
-        assert.equal((await request(app).get('/hydrus').expect(200)).body.importDirectory, null);
+        await request(app).put('/api/hydrus').send({ importDirectory: 'nope' }).expect(400);
+        await request(app).put('/api/hydrus').send({ importDirectory: 5 }).expect(400);
+        await request(app).put('/api/hydrus').send({ importDirectory: null }).expect(200);
+        assert.equal((await request(app).get('/api/hydrus').expect(200)).body.importDirectory, null);
         await buy([node.id]).expect(400);
 
         // the directory left directories.json since it was set
-        await request(app).put('/hydrus').send({ importDirectory: 'imports' }).expect(200);
+        await request(app).put('/api/hydrus').send({ importDirectory: 'imports' }).expect(200);
         app.locals.directories = fixtureDirectories;
         await buy([node.id]).expect(400);
         assert.deepEqual(filesInImports(), []);
     });
 
     it('answers 404 with no connection', async () => {
-        await request(app).delete('/hydrus').expect(204);
+        await request(app).delete('/api/hydrus').expect(204);
         await buy([1]).expect(404);
     });
 

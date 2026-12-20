@@ -24,7 +24,7 @@ const migrations: Record<number, (db) => Promise<void>> = {
         // pragmas can't take bound parameters; this is a constant from this file
         await db.run(`PRAGMA application_id = ${APPLICATION_ID}`);
         // One row per file on disk. imageHash is the hex sha256 of the file's bytes. It isn't unique: duplicate files are
-        // allowed here and share one Media row. imageURL is the URL path (/<directory>/<file>); the host is added per
+        // allowed here and share one Media row. imageURL is the URL path relative to the API root (/files/<directory>/<file>); the host and /api are added per
         // request. mediaID is NULL until the file is linked to its Media row.
         await db.run(`CREATE TABLE Local (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

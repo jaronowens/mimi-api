@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import request from 'supertest';
-import { createTestApp, insertLoanedTestMedia, TEST_ORIGIN } from '../helpers';
+import { createTestApp, insertLoanedTestMedia, TEST_BASE } from '../helpers';
 import { FakeHydrus } from '../helpers/fakeHydrus';
 
 const KEY = 'ab'.repeat(32);
@@ -18,26 +18,26 @@ describe('loaned media in media responses', () => {
         await db.close();
     });
 
-    const connect = () => request(app).put('/hydrus').send({ accessKey: KEY }).expect(201);
+    const connect = () => request(app).put('/api/hydrus').send({ accessKey: KEY }).expect(201);
 
     it('reads a loaned row as hydrus, with Hydrus URLs and no files, once there is a connection', async () => {
         const [image] = await insertLoanedTestMedia(db, 1, { extension: 'jpg' });
         const [video] = await insertLoanedTestMedia(db, 1, { extension: 'mp4' });
 
-        let res = await request(app).get(`/media/${image.id}`).expect(200);
+        let res = await request(app).get(`/api/media/${image.id}`).expect(200);
         assert.equal(res.body.fileSource, null, 'no connection: no file');
         assert.equal(res.body.imageURL, null);
 
         await connect();
-        res = await request(app).get(`/media/${image.id}`).expect(200);
+        res = await request(app).get(`/api/media/${image.id}`).expect(200);
         assert.deepEqual(res.body, {
             id: image.id, name: `${image.hash}.jpg`, width: 640, height: 480, extension: 'jpg', isVideo: false, source: null,
-            tags: [], imageURL: `${TEST_ORIGIN}/hydrus/files/${image.hash}`, imageHash: image.hash,
-            previewURL: `${TEST_ORIGIN}/thumbnails/${image.hash.slice(0, 2)}/${image.hash}-900.webp`, fileSource: 'hydrus',
+            tags: [], imageURL: `${TEST_BASE}/hydrus/files/${image.hash}`, imageHash: image.hash,
+            previewURL: `${TEST_BASE}/thumbnails/${image.hash.slice(0, 2)}/${image.hash}-900.webp`, fileSource: 'hydrus',
             isMounted: false, files: [], hydrus: null,
         });
 
-        res = await request(app).get(`/media/${video.id}`).expect(200);
+        res = await request(app).get(`/api/media/${video.id}`).expect(200);
         assert.equal(res.body.isVideo, true);
         assert.equal(res.body.previewURL, res.body.imageURL, 'no thumbnails for videos, as for local files');
     });
@@ -45,16 +45,16 @@ describe('loaned media in media responses', () => {
     it('reads a row Hydrus no longer has as having no file', async () => {
         await connect();
         const [gone] = await insertLoanedTestMedia(db, 1, { inHydrus: false });
-        const res = await request(app).get(`/media/${gone.id}`).expect(200);
+        const res = await request(app).get(`/api/media/${gone.id}`).expect(200);
         assert.equal(res.body.fileSource, null);
         assert.equal(res.body.name, null);
     });
 
     it('prefers a local file to Hydrus', async () => {
         await connect();
-        const [local] = (await request(app).get('/media').expect(200)).body.items;
+        const [local] = (await request(app).get('/api/media').expect(200)).body.items;
         await db.run(`INSERT INTO HydrusFiles (mediaID, extension, isVideo, size, inHydrus, seenAt) VALUES (?, 'png', 0, 1, 1, 1)`, [local.id]);
-        const res = await request(app).get(`/media/${local.id}`).expect(200);
+        const res = await request(app).get(`/api/media/${local.id}`).expect(200);
         assert.equal(res.body.fileSource, 'local');
         assert.equal(res.body.name, local.name);
         assert.ok(res.body.files.length > 0);
@@ -62,7 +62,7 @@ describe('loaned media in media responses', () => {
 
     it('lists loaned rows in GET /media only while there is a connection (specs/19-hydrus-mirror)', async () => {
         const [loaned] = await insertLoanedTestMedia(db, 1);
-        const sources = async () => new Map<number, string>((await request(app).get('/media?count=500').expect(200)).body.items
+        const sources = async () => new Map<number, string>((await request(app).get('/api/media?count=500').expect(200)).body.items
             .map(node => [node.id, node.fileSource]));
         let found = await sources();
         assert.ok(found.size > 0 && [...found.values()].every(source => source === 'local'));
@@ -75,15 +75,15 @@ describe('loaned media in media responses', () => {
     it('applies the rule in collections, covers included', async () => {
         await connect();
         const [loaned] = await insertLoanedTestMedia(db, 1, { extension: 'png' });
-        const [local] = (await request(app).get('/media').expect(200)).body.items;
-        const created = (await request(app).post('/collection').send({ name: 'mixed', media: [loaned.id, local.id], coverMediaID: loaned.id }).expect(201)).body;
-        const res = await request(app).get(`/collection/${created.id}`).expect(200);
+        const [local] = (await request(app).get('/api/media').expect(200)).body.items;
+        const created = (await request(app).post('/api/collection').send({ name: 'mixed', media: [loaned.id, local.id], coverMediaID: loaned.id }).expect(201)).body;
+        const res = await request(app).get(`/api/collection/${created.id}`).expect(200);
         assert.deepEqual(res.body.media.map(node => node.fileSource), ['hydrus', 'local']);
-        const thumbnail = `${TEST_ORIGIN}/thumbnails/${loaned.hash.slice(0, 2)}/${loaned.hash}-900.webp`;
+        const thumbnail = `${TEST_BASE}/thumbnails/${loaned.hash.slice(0, 2)}/${loaned.hash}-900.webp`;
         assert.equal(res.body.media[0].previewURL, thumbnail);
         assert.equal(res.body.coverImage, thumbnail);
 
-        const list = await request(app).get('/collection?thumbnails=true').expect(200);
+        const list = await request(app).get('/api/collection?thumbnails=true').expect(200);
         const summary = list.body.find(item => item.id === created.id);
         assert.equal(summary.coverImage, thumbnail);
         assert.ok(summary.thumbnails.includes(thumbnail));
@@ -92,7 +92,7 @@ describe('loaned media in media responses', () => {
     it('leaves rows Hydrus has out of GET /media/unmounted, with or without a connection', async () => {
         const [loaned] = await insertLoanedTestMedia(db, 1);
         const [gone] = await insertLoanedTestMedia(db, 1, { inHydrus: false });
-        const ids = async () => (await request(app).get('/media/unmounted').expect(200)).body.items.map(node => node.id);
+        const ids = async () => (await request(app).get('/api/media/unmounted').expect(200)).body.items.map(node => node.id);
         assert.ok(!(await ids()).includes(loaned.id));
         assert.ok((await ids()).includes(gone.id));
         await connect();
@@ -102,8 +102,8 @@ describe('loaned media in media responses', () => {
 
     it('snapshots a deleted loaned row as <hash>.<extension>', async () => {
         const [loaned] = await insertLoanedTestMedia(db, 1, { extension: 'webp' });
-        await request(app).delete(`/media/${loaned.id}`).expect(204);
-        const [entry] = (await request(app).get('/media/deleted').expect(200)).body;
+        await request(app).delete(`/api/media/${loaned.id}`).expect(204);
+        const [entry] = (await request(app).get('/api/media/deleted').expect(200)).body;
         assert.equal(entry.imageHash, loaned.hash);
         assert.equal(entry.name, `${loaned.hash}.webp`);
         assert.equal(entry.extension, 'webp');

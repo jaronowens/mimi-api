@@ -90,14 +90,14 @@ describe('thumbnail job', () => {
         while (job.status().state !== 'running') {
             await nextTick();
         }
-        const running = (await request(app).get('/status').expect(200)).body.thumbnails;
+        const running = (await request(app).get('/api/status').expect(200)).body.thumbnails;
         assert.equal(running.state, 'running');
         assert.equal(running.total, wanted);
         assert.ok(running.done <= running.total);
 
         await job.whenIdle();
         assert.deepEqual(passes, [wanted, 0], 'one pass, then exactly one more for the queued triggers');
-        const idle = (await request(app).get('/status').expect(200)).body.thumbnails;
+        const idle = (await request(app).get('/api/status').expect(200)).body.thumbnails;
         assert.deepEqual(idle, { state: 'idle', done: 0, total: 0 });
     });
 
@@ -106,7 +106,7 @@ describe('thumbnail job', () => {
         const wanted = decodable(await fixtureRows(db)).length;
         job.trigger();
         await job.whenIdle();
-        assert.deepEqual((await request(app).get('/status').expect(200)).body.thumbnails, { state: 'idle', done: wanted, total: wanted });
+        assert.deepEqual((await request(app).get('/api/status').expect(200)).body.thumbnails, { state: 'idle', done: wanted, total: wanted });
     });
 });
 
@@ -264,7 +264,7 @@ describe('thumbnail job and loaned images', () => {
         const good = fake.addFileFromBytes(await image(10), { mime: 'image/png' });
         const broken = fake.addFileFromBytes(Buffer.from('not an image at all'), { mime: 'image/jpeg' });
         const video = fake.addFileFromBytes(Buffer.from('a video'), { mime: 'video/mp4', width: null, height: null });
-        await request(app).put('/hydrus').send({ accessKey: 'ab'.repeat(32) }).expect(201);
+        await request(app).put('/api/hydrus').send({ accessKey: 'ab'.repeat(32) }).expect(201);
         await syncHydrus(app);   // the sync triggers the job when it finishes
         await job.whenIdle();
 
@@ -283,7 +283,7 @@ describe('thumbnail job and loaned images', () => {
 
     it('leaves a loaned image whose download fails for the next pass', async () => {
         const hash = fake.addFileFromBytes(await image(20), { mime: 'image/png' });
-        await request(app).put('/hydrus').send({ accessKey: 'ab'.repeat(32) }).expect(201);
+        await request(app).put('/api/hydrus').send({ accessKey: 'ab'.repeat(32) }).expect(201);
         fake.failNext('getFile', new Error('Hydrus went away'));
         await syncHydrus(app);
         await job.whenIdle();
@@ -296,17 +296,17 @@ describe('thumbnail job and loaned images', () => {
 
     it('covers no loaned images without a connection, or without a client factory', async () => {
         const hash = fake.addFileFromBytes(await image(30), { mime: 'image/png' });
-        await request(app).put('/hydrus').send({ accessKey: 'ab'.repeat(32) }).expect(201);
-        await request(app).post('/hydrus/sync').send({ dryRun: false }).expect(202);
+        await request(app).put('/api/hydrus').send({ accessKey: 'ab'.repeat(32) }).expect(201);
+        await request(app).post('/api/hydrus/sync').send({ dryRun: false }).expect(202);
         await app.locals.hydrusSync.whenIdle();
         await job.whenIdle();
         await fs.rm(thumbnails.pathFor(hash, THUMBNAIL_SIZE), { force: true });
-        await request(app).delete('/hydrus').expect(204);
+        await request(app).delete('/api/hydrus').expect(204);
         job.trigger();
         await job.whenIdle();
         assert.ok(!(await made(hash)));
 
-        await request(app).put('/hydrus').send({ accessKey: 'ab'.repeat(32) }).expect(201);
+        await request(app).put('/api/hydrus').send({ accessKey: 'ab'.repeat(32) }).expect(201);
         const localOnly = createThumbnailJob(db, thumbnails);
         localOnly.trigger();
         await localOnly.whenIdle();
