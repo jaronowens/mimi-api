@@ -438,6 +438,100 @@ describe('rankService', () => {
             assert.ok([a, b].includes(got.left === c ? got.right : got.left));
         });
 
+        describe('exposure and informative tags (specs/24-matchmaking-exposure)', () => {
+            /* Links each tag to `extra` videos too: they count toward a tag's media but are never in the pool. */
+            const spreadTags = async (tags: string[], extra = 2) => {
+                const videos = await insertMountedTestMedia(db, extra, { isVideo: true });
+                for (const id of videos) {
+                    for (const tag of tags) {
+                        await insertTagLink(db, id, tag);
+                    }
+                }
+            };
+            /* Draws between `a` and `b` lower their tags' sigma and leave mu at 0; then the comparisons go, so nothing
+               counts as exposure or as an already-compared pair. */
+            const settle = async (user, a: number, b: number, times = 3) => {
+                for (let i = 0; i < times; i++) {
+                    await compare(user, a, b, 'draw');
+                }
+                await db.run('DELETE FROM Comparisons WHERE userID = ?', [user.id]);
+            };
+            const pairOf = (got) => [got.left, got.right].sort((x, y) => x - y);
+
+            it('prefers media with fewer comparisons, and forgets exposure on undo', async () => {
+                // a and twin share every tag: comparing them teaches nothing but counts as exposure for both
+                const [a, twin, c, d] = await tagged(['p', 'q', 'r'], ['p', 'q', 'r'], ['s', 't', 'u'], ['v', 'w', 'x']);
+                const withExposure = async (weight: number, seed: number, undo = false) => {
+                    const user = await insertTestUser(db, `u-${weight}-${seed}-${undo}`);
+                    for (let i = 0; i < 3; i++) {
+                        await compare(user, a, twin);
+                    }
+                    if (undo) {
+                        for (let i = 0; i < 3; i++) {
+                            await undoLatest(db, user);
+                        }
+                    }
+                    return pairOf(await getMatchup(db, user, {}, { random: seeded(seed), epsilon: 0, exposureWeight: weight, minTagMedia: 0 }));
+                };
+                const seeds = Array.from({ length: 12 }, (_, i) => i);
+                for (const seed of seeds) {
+                    assert.deepEqual(await withExposure(0.5, seed), [c, d].sort((x, y) => x - y));
+                }
+                const exposedWhenOff: number[][] = [];
+                const exposedAfterUndo: number[][] = [];
+                for (const seed of seeds) {
+                    exposedWhenOff.push(await withExposure(0, seed));
+                    exposedAfterUndo.push(await withExposure(0.5, seed, true));
+                }
+                const includesExposed = (pairs: number[][]) => pairs.filter(pair => pair.includes(a) || pair.includes(twin)).length;
+                assert.ok(includesExposed(exposedWhenOff) > 0, 'with no exposure weight, compared media still come up');
+                assert.ok(includesExposed(exposedAfterUndo) > 0, 'undone comparisons no longer count');
+            });
+
+            it('lowers an opponent\'s score by its exposure', async () => {
+                // x is the most uncertain, so it anchors; o1, its twin and o2 are equally settled, but o1 and its twin are exposed
+                const [x, o1, twin, o2] = await tagged(['x1', 'x2', 'x3'], ['k1', 'k2', 'k3'], ['k1', 'k2', 'k3'], ['j1', 'j2', 'j3']);
+                const opponents = async (weight: number) => {
+                    const found = new Set<number>();
+                    for (let seed = 0; seed < 12; seed++) {
+                        const user = await insertTestUser(db, `o-${weight}-${seed}`);
+                        await settle(user, o1, o2);
+                        await compare(user, o1, twin);
+                        await compare(user, o1, twin);
+                        const pair = pairOf(await getMatchup(db, user, {}, { random: seeded(seed), epsilon: 0, exposureWeight: weight, minTagMedia: 0 }));
+                        assert.ok(pair.includes(x), 'x anchors');
+                        found.add(pair.find(id => id !== x)!);
+                    }
+                    return found;
+                };
+                assert.deepEqual([...await opponents(0.5)], [o2]);
+                const off = await opponents(0);
+                assert.ok(off.has(o1) || off.has(twin), 'with no exposure weight, exposed opponents are chosen too');
+            });
+
+            it('counts tags on fewer than 3 media as no uncertainty', async () => {
+                // rare's tags are on it alone and stay at the prior; c, d and e are settled, with tags on 3 media each
+                const [rare, c, d, e] = await tagged(['r1', 'r2', 'r3'], ['c1', 'c2', 'c3'], ['d1', 'd2', 'd3'], ['e1', 'e2', 'e3']);
+                await spreadTags(['c1', 'c2', 'c3', 'd1', 'd2', 'd3', 'e1', 'e2', 'e3']);
+                const pairs = async (minTagMedia: number) => {
+                    const found: number[][] = [];
+                    for (let seed = 0; seed < 12; seed++) {
+                        const user = await insertTestUser(db, `r-${minTagMedia}-${seed}`);
+                        await settle(user, c, d);
+                        await settle(user, d, e);
+                        await settle(user, e, c);
+                        found.push(pairOf(await getMatchup(db, user, {}, { random: seeded(seed), epsilon: 0, minTagMedia })));
+                    }
+                    return found;
+                };
+                // counting every tag, rare is the most uncertain item and anchors every matchup
+                assert.ok((await pairs(0)).every(pair => pair.includes(rare)));
+                // with the rule, rare's tags count as no uncertainty: it can't anchor, and it loses as an opponent to
+                // media whose tags can still be learned, so it never comes up
+                assert.ok((await pairs(3)).every(pair => !pair.includes(rare)));
+            });
+        });
+
         it('learns a deciding tag in fewer comparisons than random pairs do', async function () {
             this.timeout(300000);
             const TAGS = 20;

@@ -8,7 +8,9 @@ import createError from 'http-errors';
 import { Affinity, ComparisonResult } from '../entity/rank';
 import { normalizeName } from '../util/tags';
 
-// Changing any model constant must bump MODEL_VERSION: every user's affinities are then rebuilt on next use.
+// Changing any model constant (mu, sigma, beta, tau, and anything else that changes how comparisons replay) must bump
+// MODEL_VERSION: every user's affinities are then rebuilt on next use. The matchmaking constants below are only read when
+// a matchup is made and never stored, so changing them needs no bump.
 const MODEL_VERSION = 1;
 // Every tag starts at mu 0 (decision J): a tag nobody has compared adds nothing to an item's strength, so tag count
 // doesn't decide predictions. sigma, beta and tau are the package defaults, given explicitly so an upgrade can't move them.
@@ -28,6 +30,10 @@ const OPPONENT_SAMPLE = 50;
 const RECENT_MATCHUPS = 20;
 const MATCHUP_TRIES = 5;
 const MIN_POOL_TAGS = 3; // eligible tags an item needs to be in the matchup pool
+// specs/24-matchmaking-exposure: an item's matchmaking scores are divided by 1 + EXPOSURE_WEIGHT x its comparisons, and
+// only tags on at least MIN_TAG_MEDIA media count toward uncertainty (rarer ones teach nothing about other media)
+const EXPOSURE_WEIGHT = 0.5;
+const MIN_TAG_MEDIA = 3;
 
 const MAX_EXCLUSIONS = 200;
 
@@ -122,6 +128,7 @@ const normalizePattern = (raw: unknown): string => {
 
 export {
     MODEL_VERSION, MU0, SIGMA0, BETA, TAU, LOWER_BOUND_Z,
-    EPSILON, ANCHOR_SAMPLE, OPPONENT_SAMPLE, RECENT_MATCHUPS, MATCHUP_TRIES, MIN_POOL_TAGS, MAX_EXCLUSIONS,
+    EPSILON, ANCHOR_SAMPLE, OPPONENT_SAMPLE, RECENT_MATCHUPS, MATCHUP_TRIES, MIN_POOL_TAGS, EXPOSURE_WEIGHT, MIN_TAG_MEDIA,
+    MAX_EXCLUSIONS,
     prior, withoutShared, applyComparison, winProbability, meanSigmaSq, isExcluded, normalizePattern,
 };

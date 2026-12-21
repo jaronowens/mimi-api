@@ -8,7 +8,7 @@ import { CurrentUser } from '../entity/user';
 import { Agreement, AgreementItem, Comparison, ComparisonResult, RankExclusions, TagAffinityView } from '../entity/rank';
 import {
     ComparisonRow, TagOrder,
-    insertComparison, getRecentComparisons, getAllComparisons, deleteComparison, getComparedWith,
+    insertComparison, getRecentComparisons, getAllComparisons, deleteComparison, getComparedWith, getExposure, getTagMediaCounts,
     getUserIDsComparingMedia, getUserIDsComparingTags, repointComparisons,
     getAffinities, upsertAffinities, deleteAffinitiesForUser, deleteAffinitiesForTag, listAffinities,
     getExclusions, replaceExclusions, renameExclusionPattern,
@@ -19,7 +19,7 @@ import { getExistingMediaIDs } from '../repository/collections';
 import { getMedia } from '../repository/media';
 import { isHydrusOnline } from './fileSource';
 import {
-    MODEL_VERSION, LOWER_BOUND_Z, EPSILON, ANCHOR_SAMPLE, OPPONENT_SAMPLE, RECENT_MATCHUPS, MATCHUP_TRIES,
+    MODEL_VERSION, LOWER_BOUND_Z, EPSILON, ANCHOR_SAMPLE, OPPONENT_SAMPLE, RECENT_MATCHUPS, MATCHUP_TRIES, EXPOSURE_WEIGHT, MIN_TAG_MEDIA,
     MIN_POOL_TAGS, MAX_EXCLUSIONS, applyComparison, winProbability, meanSigmaSq, withoutShared, normalizePattern,
 } from './rankModel';
 import { parseMediaSearch } from '../util/queryParams';
@@ -224,7 +224,7 @@ const putRankExclusions = async (db, user: CurrentUser, body: unknown): Promise<
 // Matchmaking
 
 type Random = () => number;
-type MatchupOptions = { random?: Random, epsilon?: number };
+type MatchupOptions = { random?: Random, epsilon?: number, exposureWeight?: number, minTagMedia?: number };
 
 /* Recent matchup media per database connection and user, so separate databases (tests) never share them. */
 const recentByDb = new WeakMap<object, Map<number, number[]>>();
@@ -296,14 +296,17 @@ const matchupPool = async (db, userID: number, rawQuery: Record<string, unknown>
 
 /*
  * GET /rank/matchup: two media from the pool whose answer should teach the most, and the predicted chance that the
- * first wins. `rawQuery` is GET /media filters (a saved search already laid under them by the route). Throws a 409
- * when no pair can be made. `options` lets tests fix the random source and the exploration rate.
+ * first wins. Media the user has compared often, and tags too rare to teach anything about other media, count for less
+ * (specs/24-matchmaking-exposure). `rawQuery` is GET /media filters (a saved search already laid under them by the route). Throws a 409
+ * when no pair can be made. `options` lets tests fix the random source, the exploration rate and the exposure rules.
  */
 const getMatchup = async (
     db, user: CurrentUser, rawQuery: Record<string, unknown>, options: MatchupOptions = {},
 ): Promise<{ left: number, right: number, winProbability: number }> => {
     const random = options.random ?? Math.random;
     const epsilon = options.epsilon ?? EPSILON;
+    const exposureWeight = options.exposureWeight ?? EXPOSURE_WEIGHT;
+    const minTagMedia = options.minTagMedia ?? MIN_TAG_MEDIA;
     await ensureFresh(db, user);
     const pool = await matchupPool(db, user.id, rawQuery);
     if (pool.size < 2) {
@@ -312,6 +315,8 @@ const getMatchup = async (
     const ids = [...pool.keys()];
     const affinities = await getAffinities(db, user.id);
     const recent = new Set(recentFor(db, user.id));
+    const exposure = await getExposure(db, user.id);
+    const tagMedia = await getTagMediaCounts(db, [...new Set([...pool.values()].flat())]);
     const compared = new Map<number, Set<number>>();
     const comparedWith = async (id: number): Promise<Set<number>> => {
         let ids = compared.get(id);
@@ -328,14 +333,26 @@ const getMatchup = async (
         return l.length > 0 && r.length > 0;
     };
 
+    // Uncertainty is the mean sigma squared of the tags, with tags on fewer than minTagMedia media counting as 0: they
+    // can't teach anything about other media, so an item's uncertainty falls with its share of them. Leaving them out
+    // of the mean instead would let an opponent whose tags are all rare score as well as the best one. Every score
+    // also falls with how often its item has been compared. p, teachable and the pool still use every eligible tag.
+    const uncertainty = (tagIDs: number[]) => {
+        if (tagIDs.length === 0) {
+            return 0;
+        }
+        const informative = tagIDs.filter(tagID => (tagMedia.get(tagID) ?? 0) >= minTagMedia);
+        return meanSigmaSq(affinities, informative) * informative.length / tagIDs.length;
+    };
+    const exposureFactor = (id: number) => 1 + exposureWeight * (exposure.get(id) ?? 0);
     const score = (anchor: number, id: number) => {
         const p = winProbability(affinities, tagsOf(anchor), tagsOf(id));
         const [l, r] = withoutShared(tagsOf(anchor), tagsOf(id));
-        return (1 - Math.abs(2 * p - 1)) * meanSigmaSq(affinities, [...l, ...r]);
+        return (1 - Math.abs(2 * p - 1)) * uncertainty([...l, ...r]) / exposureFactor(id);
     };
-    const sigmaSq = (id: number) => meanSigmaSq(affinities, tagsOf(id));
+    const anchorScore = (id: number) => uncertainty(tagsOf(id)) / exposureFactor(id);
 
-    // One try as the spec describes: maybe a random pair (exploration), otherwise the most uncertain anchor of a
+    // One try as the spec describes: maybe a random pair (exploration), otherwise the best-scoring anchor of a
     // sample and its best opponent from another sample. Items from the recent matchups are left out.
     const tryPair = async (): Promise<[number, number] | null> => {
         if (random() < epsilon) {
@@ -345,7 +362,7 @@ const getMatchup = async (
         }
         const anchors = sample(ids, ANCHOR_SAMPLE, random);
         const fresh = anchors.filter(id => !recent.has(id));
-        const anchor = best(fresh.length > 0 ? fresh : anchors, sigmaSq, random);
+        const anchor = best(fresh.length > 0 ? fresh : anchors, anchorScore, random);
         if (anchor === undefined) {
             return null;
         }
@@ -357,9 +374,9 @@ const getMatchup = async (
     };
 
     // The last resort when every try failed: recent items are allowed again, and every sampled anchor is tried, most
-    // uncertain first, against the whole pool, so a 409 means no uncompared pair is left (in a pool up to the sample).
+    // best-scoring first, against the whole pool, so a 409 means no uncompared pair is left (in a pool up to the sample).
     const lastResort = async (): Promise<[number, number] | null> => {
-        const anchors = sample(ids, ANCHOR_SAMPLE, random).sort((a, b) => sigmaSq(b) - sigmaSq(a));
+        const anchors = sample(ids, ANCHOR_SAMPLE, random).sort((a, b) => anchorScore(b) - anchorScore(a));
         for (const anchor of anchors) {
             const done = await comparedWith(anchor);
             const opponent = best(ids.filter(id => id !== anchor && !done.has(id) && teachable(anchor, id)), id => score(anchor, id), random);

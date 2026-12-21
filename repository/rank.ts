@@ -83,6 +83,31 @@ const getComparedWith = async (db, userID: number, mediaID: number): Promise<Set
     return new Set(rows.map(row => row.other));
 }
 
+/* How many of the user's comparisons each media item is in, either side. Media in none are left out. */
+const getExposure = async (db, userID: number): Promise<Map<number, number>> => {
+    const rows = await db.all(
+        `SELECT mediaID, COUNT(*) AS n FROM (
+             SELECT leftMediaID AS mediaID FROM Comparisons WHERE userID = ?
+             UNION ALL SELECT rightMediaID FROM Comparisons WHERE userID = ?)
+         GROUP BY mediaID`,
+        [userID, userID]
+    );
+    return new Map(rows.map(row => [row.mediaID, row.n]));
+}
+
+/* How many media in the library each of `tagIDs` is on. Tags on none are left out. */
+const getTagMediaCounts = async (db, tagIDs: number[]): Promise<Map<number, number>> => {
+    const counts = new Map<number, number>();
+    for (const ids of chunk(tagIDs)) {
+        const rows = await db.all(
+            `SELECT tagID, COUNT(*) AS n FROM Media_Tags WHERE tagID IN (${placeholders(ids)}) GROUP BY tagID`,
+            ids
+        );
+        rows.forEach(row => counts.set(row.tagID, row.n));
+    }
+    return counts;
+}
+
 /* The users with a comparison that has any of `mediaIDs` on either side. */
 const getUserIDsComparingMedia = async (db, mediaIDs: number[]): Promise<number[]> => {
     const users = new Set<number>();
@@ -298,6 +323,7 @@ export {
     ComparisonRow, TagOrder,
     rankScoreSQL, rankScoreParams,
     insertComparison, getComparison, getRecentComparisons, getAllComparisons, deleteComparison, getComparedWith,
+    getExposure, getTagMediaCounts,
     getUserIDsComparingMedia, getUserIDsComparingTags, repointComparisons,
     getAffinities, upsertAffinities, deleteAffinitiesForUser, deleteAffinitiesForTag, listAffinities,
     getExclusions, replaceExclusions, renameExclusionPattern,
