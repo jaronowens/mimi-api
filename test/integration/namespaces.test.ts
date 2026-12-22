@@ -111,18 +111,19 @@ describe('PUT /namespaces/:namespace', () => {
         await request(app).get(`/api/tags/${encodeURIComponent('creator:incase')}`).expect(200, { name: 'creator:incase', count: 3 });
     });
 
-    it('moves the exclusion pattern, and dedupes it with one the user already has', async () => {
-        await db.run(`INSERT INTO RankExclusions (userID, pattern) VALUES (?, 'artist:'), (?, 'artist:owler')`, [userID, userID]);
+    it('moves the rank tag rule, and keeps the one the user already has', async () => {
+        await db.run(`INSERT INTO RankTagRules (userID, pattern, kind) VALUES (?, 'artist:', 'excluded'), (?, 'artist:owler', 'content')`,
+            [userID, userID]);
         await rename('artist', 'creator').expect(200);
-        const patterns = (await request(app).get('/api/rank/exclusions').expect(200)).body.patterns;
-        assert.deepEqual([...patterns].sort(), ['creator:', 'creator:owler']);
+        const rules = (await request(app).get('/api/rank/tag-kinds').expect(200)).body.rules;
+        assert.deepEqual(rules, [{ pattern: 'creator:', kind: 'excluded' }, { pattern: 'creator:owler', kind: 'content' }]);
         assert.equal((await db.get('SELECT stale FROM RankState WHERE userID = ?', [userID]))?.stale, 1);
 
         await db.run(`INSERT INTO Tags (name) VALUES ('series:y')`);
-        await db.run(`INSERT INTO RankExclusions (userID, pattern) VALUES (?, 'series:')`, [userID]);
+        await db.run(`INSERT INTO RankTagRules (userID, pattern, kind) VALUES (?, 'series:', 'identity')`, [userID]);
         await rename('creator', 'series').expect(200);
-        const after = (await request(app).get('/api/rank/exclusions').expect(200)).body.patterns;
-        assert.deepEqual([...after].sort(), ['series:', 'series:owler']);
+        const after = (await request(app).get('/api/rank/tag-kinds').expect(200)).body.rules;
+        assert.deepEqual(after, [{ pattern: 'series:', kind: 'identity' }, { pattern: 'series:owler', kind: 'content' }]);
     });
 
     it('marks users whose comparisons involve a merged tag for a rebuild', async () => {

@@ -100,7 +100,7 @@ const createTag = async (db, rawName: unknown): Promise<{ tag: TagRef, created: 
 
 /**
  * Renames a tag. If another tag already has the new name, the two merge: every Media row linked to the old tag
- * is linked to the existing one instead, and the old tag is deleted. Saved searches and ranking exclusions that use the
+ * is linked to the existing one instead, and the old tag is deleted. Saved searches and rank tag rules that use the
  * old name follow it, and a merge marks the tag ranking of every user it affects for a rebuild.
  * Returns the tag the links end up on.
  */
@@ -133,7 +133,7 @@ const renameOrMergeInTransaction = async (db, tag: TagRow, newName: string): Pro
         await deleteTag(db, tag.id);
     } else {
         await renameTag(db, tag.id, newName);
-        await onTagRenamed(db, tag.name, newName);
+        await onTagRenamed(db, tag.id, tag.name, newName);
     }
     // in the same transaction, so saved searches never name a tag that the rename or merge removed
     await renameTagInSavedSearches(db, tag.name, newName);

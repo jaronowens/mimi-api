@@ -26,7 +26,7 @@ const normalizeTag = normalizeName;
  * Why a new tag can't have this (normalized) name, or null if it can. Only names being created are checked, so a legacy
  * tag that breaks these rules can still be looked up, renamed and deleted.
  * - a leading "-" would read as negation in tag searches;
- * - an empty subtag (`creator:`) would read as a rank-exclusion namespace pattern;
+ * - an empty subtag (`creator:`) would read as a rank tag rule namespace pattern;
  * - `*`, `…:*` and `*:…` would read as namespace or subtag wildcards.
  */
 const checkNewTagName = (name: string): string | null => {

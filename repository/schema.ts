@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 /* Schema version, stored in PRAGMA user_version. Bump it and add an entry to `migrations` to change the schema. */
-const CURRENT_VERSION: number = 6;
+const CURRENT_VERSION: number = 7;
 
 /*
  * Stored in PRAGMA application_id by migration 1. Databases from before the schema reset (specs/cleanup) don't have it,
@@ -162,7 +162,8 @@ const migrations: Record<number, (db) => Promise<void>> = {
             PRIMARY KEY (userID, appID, key))`);
 
         // Tag ranking (specs/15-tag-ranking). Comparisons are the source of truth; TagAffinities is a cache rebuilt from
-        // them; RankExclusions are the tags and namespaces a user leaves out; RankState says when a rebuild is due.
+        // them; RankExclusions are the tags and namespaces a user leaves out (replaced by RankTagRules in migration 7);
+        // RankState says when a rebuild is due.
         // leftMediaID and rightMediaID deliberately have no foreign key: a comparison outlives a deleted Media row, so
         // history isn't rewritten, and the replay skips it (see onMediaDeleted in service/rankService.ts).
         await db.run(`CREATE TABLE Comparisons (
@@ -272,6 +273,26 @@ const migrations: Record<number, (db) => Promise<void>> = {
         await db.run('CREATE INDEX idx_tags_namespace ON Tags(namespace)');
         await db.run('CREATE INDEX idx_tags_subtag ON Tags(subtag)');
         await renormalizeFirstColon(db);
+    },
+    7: async (db) => {
+        // Tag kinds (specs/25-tag-kinds): exclusions become rules that give a tag or a whole namespace a kind. A pattern
+        // is a normalized tag name, or one namespace followed by ':'. Exclusions carry over as `excluded`, except
+        // namespace patterns with a colon before the last (`series:nier:`), which can't be expressed now: rules match by
+        // namespace, not string prefix. Those are logged and dropped. MODEL_VERSION 2 makes every user rebuild.
+        await db.run(`CREATE TABLE RankTagRules (
+            userID INTEGER NOT NULL REFERENCES Users(id),
+            pattern TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('content', 'identity', 'excluded')),
+            PRIMARY KEY (userID, pattern))`);
+        const inexpressible = `substr(pattern, -1) = ':' AND instr(pattern, ':') < length(pattern)`;
+        const dropped: { userID: number, pattern: string }[] = await db.all(
+            `SELECT userID, pattern FROM RankExclusions WHERE ${inexpressible}`);
+        for (const { userID, pattern } of dropped) {
+            console.log(`Dropping rank exclusion "${pattern}" of user ${userID}: a namespace pattern has one colon, at the end`);
+        }
+        await db.run(`INSERT INTO RankTagRules (userID, pattern, kind)
+            SELECT userID, pattern, 'excluded' FROM RankExclusions WHERE NOT (${inexpressible})`);
+        await db.run('DROP TABLE RankExclusions');
     },
 };
 

@@ -1,13 +1,14 @@
 import * as assert from 'node:assert/strict';
 import { createTestDb, insertMountedTestMedia, insertTagLink, insertTestUser } from '../helpers';
 import {
-    recordComparison, listComparisons, undoLatest, listTagAffinities, getRankExclusions, putRankExclusions, rebuild,
+    recordComparison, listComparisons, undoLatest, listTagAffinities, getTagKinds, putTagKinds, rebuild,
     getMatchup, getAgreement, mergeRankDataForMedia, averageRanks,
 } from '../../service/rankService';
+import { renameNamespace } from '../../service/namespaceService';
 import { renameOrMergeTag, removeTag, setMediaTags } from '../../service/tagService';
 import { deleteUserDataForMedia, deleteUserDataForUser } from '../../service/userMediaService';
-import { getRankScores } from '../../repository/rank';
-import { MODEL_VERSION, SIGMA0 } from '../../service/rankModel';
+import { getRankScores, getTagKinds as getTagKindsSQL } from '../../repository/rank';
+import { MODEL_VERSION, SIGMA0, IDENTITY_WEIGHT, applyComparison, resolveKind } from '../../service/rankModel';
 import { withTransaction } from '../../util/transaction';
 
 /* A small seeded generator (mulberry32), so matchmaking tests are repeatable. */
@@ -51,6 +52,10 @@ describe('rankService', () => {
          WHERE ta.userID = ? ORDER BY t.name`, [user.id]
     );
     const stale = async (user) => (await db.get('SELECT stale FROM RankState WHERE userID = ?', [user.id]))?.stale;
+    const putRules = (user, rules: { pattern: string, kind: string }[]) => putTagKinds(db, user, { rules });
+    const excludeOnly = (user, patterns: string[]) => putRules(user, patterns.map(pattern => ({ pattern, kind: 'excluded' })));
+    const rulesOf = async (user) => (await getTagKinds(db, user)).rules;
+    const patternsOf = async (user) => (await rulesOf(user)).map(rule => rule.pattern);
     const approxEqual = (actual, expected) => {
         assert.equal(actual.length, expected.length);
         actual.forEach((row, i) => {
@@ -173,7 +178,7 @@ describe('rankService', () => {
             await compare(alice, c, b, 'draw');
             const tags = await listTagAffinities(db, alice, {});
             for (const tag of tags) {
-                assert.deepEqual(Object.keys(tag).sort(), ['affinity', 'comparisons', 'lowerBound', 'name', 'sigma']);
+                assert.deepEqual(Object.keys(tag).sort(), ['affinity', 'comparisons', 'kind', 'lowerBound', 'name', 'sigma']);
                 assert.ok(Math.abs(tag.lowerBound - (tag.affinity - 3 * tag.sigma)) < 1e-9);
             }
             const byName = Object.fromEntries(tags.map(tag => [tag.name, tag]));
@@ -184,33 +189,150 @@ describe('rankService', () => {
             assert.deepEqual(await names({ order: 'affinity', reverse: 'true' }), ['lose', 'other', 'win']);
             assert.equal((await names({ order: 'uncertain' }))[0], 'other');
             assert.deepEqual(await names({ count: '1' }), [tags[0].name]);
-            for (const query of [{ order: 'score' }, { reverse: 'yes' }, { count: '0' }]) {
+            for (const query of [{ order: 'score' }, { reverse: 'yes' }, { count: '0' }, { kind: 'excluded' }, { kind: 'x' }]) {
                 await rejectsStatus(listTagAffinities(db, alice, query), 400);
             }
         });
     });
 
-    describe('exclusions', () => {
-        it('normalizes, de-duplicates and sorts patterns, and 400s on bad ones', async () => {
-            await putRankExclusions(db, alice, { patterns: ['Meta:', ' tagme ', 'meta:'] });
-            assert.deepEqual(await getRankExclusions(db, alice), { patterns: ['meta:', 'tagme'] });
-            assert.deepEqual(await getRankExclusions(db, bob), { patterns: [] });
-            for (const body of [{}, { patterns: 'meta:' }, { patterns: [''] }, { patterns: ['-x'] }, { patterns: [1] }, { other: [] },
-                { patterns: Array.from({ length: 201 }, (_, i) => `t${i}`) }]) {
-                await rejectsStatus(putRankExclusions(db, alice, body), 400);
+    describe('tag rules', () => {
+        it('normalizes and sorts patterns, and 400s on bad rules, changing nothing', async () => {
+            await putRules(alice, [{ pattern: 'Source:', kind: 'excluded' }, { pattern: ' tagme ', kind: 'excluded' },
+                { pattern: 'series:nier:automata', kind: 'content' }]);
+            assert.deepEqual(await rulesOf(alice), [
+                { pattern: 'series:nier:automata', kind: 'content' }, { pattern: 'source:', kind: 'excluded' }, { pattern: 'tagme', kind: 'excluded' },
+            ]);
+            assert.deepEqual(await rulesOf(bob), []);
+            const rule = (pattern: unknown, kind: unknown = 'content') => ({ pattern, kind });
+            for (const body of [{}, { rules: 'meta:' }, { other: [] }, { rules: [rule('')] }, { rules: [rule('-x')] }, { rules: [rule(1)] },
+                { rules: [rule('a', 'liked')] }, { rules: [rule('a', null)] }, { rules: ['a'] }, { rules: [{ pattern: 'a' }] },
+                { rules: [{ pattern: 'a', kind: 'content', extra: 1 }] },
+                // a namespace pattern is one namespace: a colon in a subtag makes no sub-namespace
+                { rules: [rule('series:nier:')] }, { rules: [rule(':')] },
+                // two rules for one pattern, after normalizing
+                { rules: [rule('meta:'), rule('Meta:', 'excluded')] },
+                { rules: Array.from({ length: 201 }, (_, i) => rule(`t${i}`)) }]) {
+                await rejectsStatus(putTagKinds(db, alice, body), 400);
             }
-            assert.deepEqual(await getRankExclusions(db, alice), { patterns: ['meta:', 'tagme'] });
+            assert.equal((await rulesOf(alice)).length, 3);
         });
 
-        it('leaves excluded tags out of updates, tag lists and rank scores, rebuilding when the list changes', async () => {
+        it('leaves excluded tags out of updates, tag lists and rank scores, rebuilding when the rules change', async () => {
             const [a, b] = await tagged(['elf', 'meta:jpeg', 'tagme'], ['orc', 'meta:png']);
+            // meta: is excluded by default: a rule makes it content
+            await putRules(alice, [{ pattern: 'meta:', kind: 'content' }]);
             await compare(alice, a, b);
             assert.deepEqual((await affinityRows(alice)).map(row => row.name), ['elf', 'meta:jpeg', 'meta:png', 'orc', 'tagme']);
-            await putRankExclusions(db, alice, { patterns: ['meta:', 'tagme'] });
+            await excludeOnly(alice, ['meta:', 'tagme']);
             assert.deepEqual((await affinityRows(alice)).map(row => row.name), ['elf', 'orc']);
             assert.deepEqual((await listTagAffinities(db, alice, {})).map(tag => tag.name).sort(), ['elf', 'orc']);
             const elf = (await affinityRows(alice)).find(row => row.name === 'elf').mu;
             assert.ok(Math.abs((await getRankScores(db, alice.id, [a])).get(a) - elf) < 1e-9, 'only elf counts');
+        });
+    });
+
+    describe('tag kinds (specs/25-tag-kinds)', () => {
+        it('updates content and identity tags in separate models, never in one update', async () => {
+            const [a, b, c] = await tagged(['elf', 'smile', 'character:ahri', 'series:league'], ['orc', 'character:gwen'], ['elf', 'dwarf']);
+            await compare(alice, a, b);
+            await compare(alice, c, a, 'right');
+            const ids = new Map<string, number>((await db.all('SELECT id, name FROM Tags')).map(row => [row.name, row.id]));
+            const id = (name: string): number => ids.get(name)!;
+            // the same comparisons, applied by hand: content against content, identity against identity
+            const expected = new Map();
+            applyComparison(expected, [id('elf'), id('smile')], [id('orc')], 'left');
+            applyComparison(expected, [id('character:ahri'), id('series:league')], [id('character:gwen')], 'left');
+            applyComparison(expected, [id('elf'), id('dwarf')], [id('elf'), id('smile')], 'right');
+            // c has no identity tags, so the second comparison leaves every identity tag where the first put it
+            const rows = await affinityRows(alice);
+            assert.equal(rows.length, expected.size);
+            for (const row of rows) {
+                const want = expected.get(id(row.name));
+                assert.ok(Math.abs(row.mu - want.mu) < 1e-9 && Math.abs(row.sigma - want.sigma) < 1e-9, row.name);
+                assert.equal(row.comparisons, want.comparisons, row.name);
+            }
+            // and not what one joint update would have given
+            const joint = new Map();
+            applyComparison(joint, [id('elf'), id('smile'), id('character:ahri'), id('series:league')], [id('orc'), id('character:gwen')], 'left');
+            assert.ok(Math.abs(joint.get(id('orc')).mu - expected.get(id('orc')).mu) > 1e-6);
+            const kinds = Object.fromEntries((await listTagAffinities(db, alice, {})).map(tag => [tag.name, tag.kind]));
+            assert.equal(kinds['character:ahri'], 'identity');
+            assert.equal(kinds.elf, 'content');
+            assert.deepEqual((await listTagAffinities(db, alice, { kind: 'identity' })).map(tag => tag.name).sort(),
+                ['character:ahri', 'character:gwen', 'series:league']);
+        });
+
+        it('a comparison where one side has no content tags changes no content tag, and the same for identity', async () => {
+            const [a, b] = await tagged(['elf', 'character:ahri'], ['character:gwen']);
+            await compare(alice, a, b);
+            assert.deepEqual((await affinityRows(alice)).map(row => row.name), ['character:ahri', 'character:gwen']);
+            const [c, d] = await tagged(['orc', 'creator:owler'], ['dwarf']);
+            await compare(alice, c, d);
+            assert.ok(!(await affinityRows(alice)).some(row => row.name === 'creator:owler'));
+        });
+
+        it('rank score is the content mean plus IDENTITY_WEIGHT times the identity mean, null only with no affinity', async () => {
+            const [both, contentOnly, identityOnly, unscored, excludedOnly] = await tagged(
+                ['good', 'new', 'character:liked', 'series:new'], ['good', 'bad'], ['character:liked'], ['new', 'character:new'], ['meta:x']);
+            const set = async (name: string, mu: number) => db.run(
+                'INSERT INTO TagAffinities (userID, tagID, mu, sigma) SELECT ?, id, ?, 2 FROM Tags WHERE name = ?', [alice.id, mu, name]);
+            await set('good', 4);
+            await set('bad', -1);
+            await set('character:liked', 2);
+            await set('meta:x', 9);
+            const scores = await getRankScores(db, alice.id, [both, contentOnly, identityOnly, unscored, excludedOnly]);
+            assert.ok(Math.abs(scores.get(both) - ((4 + 0) / 2 + IDENTITY_WEIGHT * (2 + 0) / 2)) < 1e-12);
+            assert.ok(Math.abs(scores.get(contentOnly) - (4 - 1) / 2) < 1e-12);
+            assert.ok(Math.abs(scores.get(identityOnly) - IDENTITY_WEIGHT * 2) < 1e-12);
+            assert.equal(scores.get(unscored), null);
+            assert.equal(scores.get(excludedOnly), null, 'meta: is excluded by default');
+        });
+
+        it('resolves kinds the same in SQL as in TypeScript', async () => {
+            const names = ['elf', 'character:ahri', 'chacter:ahri', 'meta:jpeg', 'page:1', 'series:nier:automata', 'series:league',
+                'artist:owler', 'copyright:x', 'title:x', 'collection:general', 'a_b%:x', ':odd', 'source:pinterest'];
+            await tagged(names);
+            const rules = [{ pattern: 'series:', kind: 'content' }, { pattern: 'series:nier:automata', kind: 'excluded' },
+                { pattern: 'meta:', kind: 'identity' }, { pattern: 'source:', kind: 'excluded' }, { pattern: 'a_b%:', kind: 'identity' },
+                { pattern: 'elf', kind: 'identity' }];
+            for (const [user, own] of [[alice, rules], [bob, []]] as const) {
+                await putRules(user, [...own]);
+                const map = new Map(own.map((rule): [string, any] => [rule.pattern, rule.kind]));
+                const sql = await getTagKindsSQL(db, user.id, names);
+                for (const name of names) {
+                    assert.equal(sql.get(name), resolveKind(name, map), `${user.username}: ${name}`);
+                }
+            }
+            assert.equal(resolveKind('series:nier:automata', new Map([['series:', 'content']])), 'content');
+            assert.equal(resolveKind('meta:x', new Map()), 'excluded');
+            assert.equal(resolveKind('title:x', new Map()), 'content');
+        });
+
+        it('a rename marks stale only the users comparing the tag whose kind for it changes', async () => {
+            const [a, b, c, d] = await tagged(['chacter:ahri', 'elf'], ['orc', 'character:gwen'], ['plain', 'x'], ['y']);
+            await compare(alice, a, b);
+            await compare(bob, a, b);
+            await compare(alice, c, d);
+            // bob's rule keeps the chacter: tag content under its new name too
+            await putRules(bob, [{ pattern: 'character:', kind: 'content' }]);
+            await rebuild(db, alice);
+            await renameOrMergeTag(db, 'chacter:ahri', 'character:ahri');
+            assert.equal(await stale(alice), 1, 'content to identity');
+            assert.equal(await stale(bob), 0);
+            await rebuild(db, alice);
+            await renameOrMergeTag(db, 'plain', 'plainer');
+            assert.equal(await stale(alice), 0, 'a rename that keeps the kind changes nothing');
+            // now an identity tag, learned against gwen
+            const identity = (await listTagAffinities(db, alice, { kind: 'identity' })).map(tag => tag.name).sort();
+            assert.deepEqual(identity, ['character:ahri', 'character:gwen']);
+        });
+
+        it('a namespace rename marks stale every user comparing a tag in it', async () => {
+            const [a, b] = await tagged(['vibe:calm', 'elf'], ['orc']);
+            await compare(alice, a, b);
+            await rebuild(db, alice);
+            await renameNamespace(db, 'vibe', 'mood');
+            assert.equal(await stale(alice), 1);
         });
     });
 
@@ -268,15 +390,18 @@ describe('rankService', () => {
             approxEqual(await affinityRows(alice), after);
         });
 
-        it('renames and merges rewrite exclusion patterns; deleted tags stay listed; prefixes never change', async () => {
+        it('renames and merges rewrite rules, keeping their kind; deleted tags stay listed; namespace rules never change', async () => {
             await tagged(['old', 'meta:x', 'dupe', 'keep']);
-            await putRankExclusions(db, alice, { patterns: ['old', 'meta:', 'dupe', 'keep'] });
-            await putRankExclusions(db, bob, { patterns: ['dupe'] });
+            await putRules(alice, [{ pattern: 'old', kind: 'identity' }, { pattern: 'meta:', kind: 'excluded' },
+                { pattern: 'dupe', kind: 'excluded' }, { pattern: 'keep', kind: 'content' }]);
+            await excludeOnly(bob, ['dupe']);
             await renameOrMergeTag(db, 'old', 'new');
             await renameOrMergeTag(db, 'dupe', 'keep');
             await removeTag(db, 'keep');
-            assert.deepEqual(await getRankExclusions(db, alice), { patterns: ['keep', 'meta:', 'new'] });
-            assert.deepEqual(await getRankExclusions(db, bob), { patterns: ['keep'] });
+            assert.deepEqual(await rulesOf(alice), [
+                { pattern: 'keep', kind: 'content' }, { pattern: 'meta:', kind: 'excluded' }, { pattern: 'new', kind: 'identity' },
+            ]);
+            assert.deepEqual(await rulesOf(bob), [{ pattern: 'keep', kind: 'excluded' }]);
             assert.equal(await stale(bob), 1, 'bob\'s list now names the surviving tag');
         });
 
@@ -333,9 +458,9 @@ describe('rankService', () => {
             const [a, b] = await tagged(['x'], ['y']);
             await compare(alice, a, b);
             await compare(bob, a, b);
-            await putRankExclusions(db, alice, { patterns: ['z'] });
+            await excludeOnly(alice, ['z']);
             await withTransaction(db, () => deleteUserDataForUser(db, alice.id));
-            for (const table of ['Comparisons', 'TagAffinities', 'RankExclusions', 'RankState']) {
+            for (const table of ['Comparisons', 'TagAffinities', 'RankTagRules', 'RankState']) {
                 assert.equal((await db.get(`SELECT COUNT(*) AS n FROM ${table} WHERE userID = ?`, [alice.id])).n, 0, table);
             }
             assert.equal((await listComparisons(db, bob, {})).length, 1);
@@ -345,13 +470,37 @@ describe('rankService', () => {
     describe('getMatchup', () => {
         const fiveTags = (i: number) => [`t${i}`, `t${i + 1}`, `t${i + 2}`, `u${i}`, 'common'];
 
-        it('409s when fewer than 2 images have at least 3 eligible tags', async () => {
+        it('409s when fewer than 2 images have at least 3 content tags', async () => {
             await rejectsStatus(getMatchup(db, alice, {}), 409);
             await tagged(['a', 'b', 'c'], ['d', 'e']);
             await rejectsStatus(getMatchup(db, alice, {}), 409);
-            await putRankExclusions(db, alice, { patterns: ['a'] });
+            await excludeOnly(alice, ['a']);
             await tagged(['f', 'g', 'h']);
             await rejectsStatus(getMatchup(db, alice, {}), 409, /fewer than 2/);
+            // identity tags don't count toward the pool
+            await tagged(['i', 'j', 'character:k', 'series:l', 'creator:m']);
+            await rejectsStatus(getMatchup(db, alice, {}), 409, /fewer than 2/);
+            // a rule can make them count
+            await putRules(alice, [{ pattern: 'a', kind: 'excluded' }, { pattern: 'character:', kind: 'content' }]);
+            const { left, right } = await getMatchup(db, alice, {});
+            assert.equal(new Set([left, right]).size, 2);
+        });
+
+        it('judges teachability, and predicts, on content tags only', async () => {
+            const [a, b] = await tagged(['p', 'q', 'r', 'character:x'], ['p', 'q', 'r', 'character:y']);
+            // the two differ only in identity tags: nothing for the content model to learn
+            await rejectsStatus(getMatchup(db, alice, {}), 409, /No pair/);
+            const [c] = await tagged(['p', 'q', 's', 'character:x']);
+            // c against a or b teaches the content model; give r and s affinities so the prediction isn't 0.5
+            await db.run(`INSERT INTO TagAffinities (userID, tagID, mu, sigma) SELECT ?, id, 3, 2 FROM Tags WHERE name = 'r'`, [alice.id]);
+            await db.run(`INSERT INTO TagAffinities (userID, tagID, mu, sigma) SELECT ?, id, 9, 2 FROM Tags WHERE name = 'character:y'`, [alice.id]);
+            const { left, right, winProbability } = await getMatchup(db, alice, {}, { random: seeded(3), epsilon: 0 });
+            assert.ok([left, right].includes(c));
+            const other = left === c ? right : left;
+            assert.ok([a, b].includes(other));
+            // character:y's big affinity would sway a joint prediction; content alone gives r's side the edge
+            const pOther = left === c ? 1 - winProbability : winProbability;
+            assert.ok(pOther > 0.5);
         });
 
         it('never returns videos, and isVideo=true gives an empty pool', async () => {

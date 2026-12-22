@@ -18,14 +18,21 @@ describe('/rank', () => {
         request(app)[method](path).set('Authorization', bearer(tokens[user]));
     const byName = (name: string) => media.find(entry => entry.name === name).id;
     let beidou: number, variant1: number, variant2: number, roxanne: number, video: number;
-    // the images with at least 3 tags: the default pool
+    // the images with at least 3 content tags: the default pool. meta: is excluded and series: is identity by default
+    // (specs/25-tag-kinds), so three fixtures get one more content tag here to keep a pool to draw from
     let pool: number[];
+    const contentTags = (tags: string[]) => tags.filter(tag => !tag.startsWith('meta:') && !tag.startsWith('series:'));
+    const EXTRA_TAGS: Record<string, string[]> = {
+        '__beidou_genshin_impact_drawn_by_packge__26d9f313e83b566da8a9116ec71be5d4.jpg': ['smile'],
+        'image-variant-2.jpg': ['smile'],
+        'image-variant-1-resized.jpg': ['smile'],
+    };
 
     before(async () => {
         ({ app, db, tokens, media } = await createMultiUserApp());
         // tag the fixtures straight in the database: PUT /media/:id needs a token now, and these tests are about /rank
         for (const entry of media) {
-            for (const tag of FIXTURE_TAGS[entry.name] ?? []) {
+            for (const tag of [...FIXTURE_TAGS[entry.name] ?? [], ...EXTRA_TAGS[entry.name] ?? []]) {
                 await insertTagLink(db, entry.id, tag);
             }
         }
@@ -35,7 +42,7 @@ describe('/rank', () => {
         variant2 = byName('image-variant-2.jpg');
         roxanne = byName('Roxanne.webp');
         video = byName('RsniFBN.mp4');
-        pool = media.filter(entry => !entry.isVideo && entry.tags.length >= 3).map(entry => entry.id);
+        pool = media.filter(entry => !entry.isVideo && contentTags(entry.tags).length >= 3).map(entry => entry.id);
         assert.ok(pool.includes(beidou) && pool.includes(variant1) && pool.includes(variant2));
         assert.ok(!pool.includes(roxanne) && !pool.includes(video));
     });
@@ -44,8 +51,8 @@ describe('/rank', () => {
     it('answers 401 without a token on every route', async () => {
         for (const test of [
             request(app).get('/api/rank/matchup'), request(app).post('/api/rank/comparisons').send({}), request(app).get('/api/rank/comparisons'),
-            request(app).delete('/api/rank/comparisons/latest'), request(app).get('/api/rank/tags'), request(app).get('/api/rank/exclusions'),
-            request(app).put('/api/rank/exclusions').send({ patterns: [] }), request(app).post('/api/rank/rebuild'), request(app).get('/api/rank/agreement'),
+            request(app).delete('/api/rank/comparisons/latest'), request(app).get('/api/rank/tags'), request(app).get('/api/rank/tag-kinds'),
+            request(app).put('/api/rank/tag-kinds').send({ rules: [] }), request(app).post('/api/rank/rebuild'), request(app).get('/api/rank/agreement'),
         ]) {
             await expectUnauthorized(test);
         }
@@ -132,7 +139,7 @@ describe('/rank', () => {
         });
     });
 
-    describe('tags, exclusions, rebuild and agreement', () => {
+    describe('tags, tag kinds, rebuild and agreement', () => {
         before(async () => {
             await call('post', '/api/rank/comparisons', bob).send({ left: variant1, right: variant2, result: 'left' }).expect(201);
             await call('post', '/api/rank/comparisons', bob).send({ left: beidou, right: variant2, result: 'right' }).expect(201);
@@ -142,8 +149,14 @@ describe('/rank', () => {
             const { body } = await call('get', '/api/rank/tags', bob).expect(200);
             assert.ok(body.length > 0);
             for (const tag of body) {
-                assert.deepEqual(Object.keys(tag).sort(), ['affinity', 'comparisons', 'lowerBound', 'name', 'sigma']);
+                assert.deepEqual(Object.keys(tag).sort(), ['affinity', 'comparisons', 'kind', 'lowerBound', 'name', 'sigma']);
             }
+            // beidou's series tag is identity, and variant 2 has no identity tags, so the identity model learned nothing;
+            // meta: tags are excluded by default
+            assert.ok(body.every(tag => tag.kind === 'content'));
+            assert.ok(!body.some(tag => tag.name.startsWith('series:') || tag.name.startsWith('meta:')));
+            assert.deepEqual((await call('get', '/api/rank/tags?kind=identity', bob).expect(200)).body, []);
+            await call('get', '/api/rank/tags?kind=excluded', bob).expect(400);
             const names = body.map(tag => tag.name);
             assert.ok(names.includes('nsfw') && names.includes('sfw'));
             // elf was on both sides of the first comparison, so only the second (beidou against variant 2) moved it
@@ -153,16 +166,42 @@ describe('/rank', () => {
             await call('get', '/api/rank/tags?order=best', bob).expect(400);
         });
 
-        it('reads and replaces exclusions, which hide tags and follow tag renames', async () => {
-            await call('get', '/api/rank/exclusions', bob).expect(200, { patterns: [] });
-            await call('put', '/api/rank/exclusions', bob).send({ patterns: ['Series:', 'high-resolution'] }).expect(204);
-            await call('get', '/api/rank/exclusions', bob).expect(200, { patterns: ['high-resolution', 'series:'] });
+        it('reads and replaces tag rules, which exclude tags and follow tag renames', async () => {
+            const rulesOf = async (user: string) => (await call('get', '/api/rank/tag-kinds', user).expect(200)).body.rules;
+            assert.deepEqual(await rulesOf(bob), []);
+            await call('put', '/api/rank/tag-kinds', bob)
+                .send({ rules: [{ pattern: 'Series:', kind: 'excluded' }, { pattern: 'high-resolution', kind: 'excluded' }] }).expect(204);
+            assert.deepEqual(await rulesOf(bob), [{ pattern: 'high-resolution', kind: 'excluded' }, { pattern: 'series:', kind: 'excluded' }]);
             const names = (await call('get', '/api/rank/tags?count=1000', bob).expect(200)).body.map(tag => tag.name);
             assert.ok(!names.includes('high-resolution') && !names.some(name => name.startsWith('series:')));
             await call('put', '/api/tags/high-resolution', bob).send({ name: 'hi-res' }).expect(200);
-            await call('get', '/api/rank/exclusions', bob).expect(200, { patterns: ['hi-res', 'series:'] });
-            await call('put', '/api/rank/exclusions', bob).send({ patterns: '-x' }).expect(400);
-            await call('put', '/api/rank/exclusions', bob).send({ patterns: [] }).expect(204);
+            assert.deepEqual(await rulesOf(bob), [{ pattern: 'hi-res', kind: 'excluded' }, { pattern: 'series:', kind: 'excluded' }]);
+            for (const rules of ['-x', [{ pattern: '-x', kind: 'excluded' }], [{ pattern: 'a', kind: 'liked' }], [{ pattern: 'series:nier:', kind: 'content' }],
+                [{ pattern: 'a', kind: 'content' }, { pattern: 'A', kind: 'identity' }], [{ pattern: 'a' }], [{ pattern: 'a', kind: 'content', extra: 1 }]]) {
+                await call('put', '/api/rank/tag-kinds', bob).send({ rules }).expect(400);
+            }
+            await call('put', '/api/rank/tag-kinds', bob).send({ rules: [] }).expect(204);
+        });
+
+        it('lists each namespace on some media with its kind and where it came from', async () => {
+            await db.run(`INSERT INTO Tags (name) VALUES ('chacter:unused')`);
+            // on the video, so the matchup pool doesn't change
+            await insertTagLink(db, video, 'vibe:calm');
+            await call('put', '/api/rank/tag-kinds', carol).send({ rules: [{ pattern: 'source:', kind: 'excluded' }] }).expect(204);
+            const { body } = await call('get', '/api/rank/tag-kinds', carol).expect(200);
+            assert.deepEqual(body.rules, [{ pattern: 'source:', kind: 'excluded' }]);
+            const byNamespace = Object.fromEntries(body.namespaces.map(row => [row.namespace, row]));
+            assert.deepEqual(byNamespace.series, { namespace: 'series', kind: 'identity', source: 'default', tags: 3 });
+            assert.deepEqual(byNamespace.meta, { namespace: 'meta', kind: 'excluded', source: 'default', tags: 3 });
+            assert.deepEqual(byNamespace.source, { namespace: 'source', kind: 'excluded', source: 'rule', tags: 1 });
+            assert.equal(byNamespace.null.kind, 'content');
+            assert.equal(byNamespace.null.source, 'default');
+            assert.deepEqual(byNamespace.vibe, { namespace: 'vibe', kind: 'content', source: 'fallback', tags: 1 });
+            assert.equal(body.namespaces.at(-1).namespace, null, 'general tags come last');
+            // a namespace whose only tags are on no media isn't listed
+            assert.ok(!('chacter' in byNamespace));
+            await db.run(`DELETE FROM Media_Tags WHERE mediaID = ? AND tagID = (SELECT id FROM Tags WHERE name = 'vibe:calm')`, [video]);
+            await call('put', '/api/rank/tag-kinds', carol).send({ rules: [] }).expect(204);
         });
 
         it('rebuilds on request, and reports agreement with ratings', async () => {
@@ -220,7 +259,7 @@ describe('/rank in single-user mode', () => {
         const { app, db } = await createTestApp();
         try {
             await request(app).get('/api/rank/comparisons').expect(200, []);
-            await request(app).get('/api/rank/exclusions').expect(200, { patterns: [] });
+            await request(app).get('/api/rank/tag-kinds').expect(200).expect(res => assert.deepEqual(res.body.rules, []));
             await request(app).get('/api/rank/matchup').expect(409);
         } finally {
             await db.close();

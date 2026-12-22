@@ -24,9 +24,9 @@ describe('migrate', () => {
     beforeEach(async () => { db = await createTestDb(); });
     afterEach(async () => { await db.close(); });
 
-    it('takes an empty database to version 6, stamped with the application id', async () => {
-        assert.equal(CURRENT_VERSION, 6);
-        assert.equal((await db.get('PRAGMA user_version')).user_version, 6);
+    it('takes an empty database to version 7, stamped with the application id', async () => {
+        assert.equal(CURRENT_VERSION, 7);
+        assert.equal((await db.get('PRAGMA user_version')).user_version, 7);
         assert.equal((await db.get('PRAGMA application_id')).application_id, APPLICATION_ID);
     });
 
@@ -35,7 +35,7 @@ describe('migrate', () => {
         assert.deepEqual(tables.sort(), [
             'AppDocuments', 'AppMediaData', 'Collections', 'Collections_Media', 'Comparisons', 'DeletedMedia', 'HydrusFileDomains', 'HydrusFiles', 'HydrusMedia', 'HydrusTags',
             'Local', 'Media', 'Media_Tags',
-            'RankExclusions', 'RankState', 'SavedSearches', 'Settings', 'TagAffinities', 'Tags', 'UserApps', 'UserMedia', 'Users',
+            'RankState', 'RankTagRules', 'SavedSearches', 'Settings', 'TagAffinities', 'Tags', 'UserApps', 'UserMedia', 'Users',
         ]);
         const expected: Record<string, string[]> = {
             Local: ['id', 'name', 'extension', 'isVideo', 'directoryPath', 'source', 'imageURL', 'size', 'mtimeMs', 'imageHash',
@@ -54,7 +54,7 @@ describe('migrate', () => {
             AppDocuments: ['userID', 'appID', 'key', 'data', 'createdAt', 'updatedAt'],
             Comparisons: ['id', 'userID', 'leftMediaID', 'rightMediaID', 'result', 'createdAt'],
             TagAffinities: ['userID', 'tagID', 'mu', 'sigma', 'comparisons'],
-            RankExclusions: ['userID', 'pattern'],
+            RankTagRules: ['userID', 'pattern', 'kind'],
             RankState: ['userID', 'modelVersion', 'stale'],
             HydrusMedia: ['mediaID', 'userID', 'tagServices', 'ratingService', 'rating', 'reactionService', 'reaction', 'syncedAt'],
             HydrusTags: ['mediaID', 'serviceKey', 'tag'],
@@ -132,7 +132,7 @@ describe('migrate', () => {
         await db.run("INSERT INTO SavedSearches (userID, name, query, position, createdAt, updatedAt) VALUES (?, 'ELVES', '{}', 0, 0, 0)", [other.id]);
     });
 
-    it('enforces the Comparisons and RankExclusions constraints', async () => {
+    it('enforces the Comparisons and RankTagRules constraints', async () => {
         const [left, right] = await insertTestMedia(db, 2);
         const insert = (l: number, r: number, result: string) => db.run(
             'INSERT INTO Comparisons (userID, leftMediaID, rightMediaID, result, createdAt) VALUES (1, ?, ?, ?, 0)', [l, r, result]
@@ -144,8 +144,9 @@ describe('migrate', () => {
         }
         // comparisons outlive their media, so these columns aren't foreign keys
         await insert(998, 999, 'left');
-        await db.run("INSERT INTO RankExclusions (userID, pattern) VALUES (1, 'meta:')");
-        await assert.rejects(db.run("INSERT INTO RankExclusions (userID, pattern) VALUES (1, 'meta:')"), /UNIQUE/);
+        await db.run("INSERT INTO RankTagRules (userID, pattern, kind) VALUES (1, 'meta:', 'excluded')");
+        await assert.rejects(db.run("INSERT INTO RankTagRules (userID, pattern, kind) VALUES (1, 'meta:', 'content')"), /UNIQUE/);
+        await assert.rejects(db.run("INSERT INTO RankTagRules (userID, pattern, kind) VALUES (1, 'x', 'liked')"), /CHECK/);
     });
 
     it('allows each tag once, and each Media row to link a tag once', async () => {
@@ -308,7 +309,8 @@ describe('migrate', () => {
             await old.run(`INSERT INTO SavedSearches (userID, name, query, position, createdAt, updatedAt) VALUES (?, 's', ?, 0, 1, 1)`,
                 [userID, JSON.stringify(query)]);
 
-            await migrate(old);
+            // to 6 only: migration 7 replaces RankExclusions
+            await migrateTo(old, 6);
 
             const tags = await old.all('SELECT id, name FROM Tags ORDER BY id');
             assert.deepEqual(tags, [
@@ -339,11 +341,41 @@ describe('migrate', () => {
             const { id: userID } = await insertTestUser(old, 'someone');
             await old.run(`INSERT INTO Tags (name) VALUES ('creator:owler'), ('series:honkai: star rail'), (':)')`);
             await old.run('INSERT INTO RankState (userID, modelVersion, stale) VALUES (?, 1, 0)', [userID]);
-            await migrate(old);
+            await migrateTo(old, 6);
             const names = (await old.all('SELECT name FROM Tags ORDER BY id')).map(row => row.name);
             assert.deepEqual(names, ['creator:owler', 'series:honkai: star rail', ':)']);
             assert.equal((await old.get('SELECT stale FROM RankState')).stale, 0);
         } finally {
+            await old.close();
+        }
+    });
+
+    it('migration 7 turns exclusions into excluded rules, dropping and logging namespace patterns with two colons', async () => {
+        const old = await openEmpty();
+        const logged: string[] = [];
+        const log = console.log;
+        try {
+            await migrateTo(old, 6);
+            const { id: alice } = await insertTestUser(old, 'alice');
+            const { id: bob } = await insertTestUser(old, 'bob');
+            for (const [userID, pattern] of [[alice, 'meta:'], [alice, 'series:nier:'], [alice, 'series:nier:automata'], [alice, 'tagme'],
+                [bob, 'source:']] as const) {
+                await old.run('INSERT INTO RankExclusions (userID, pattern) VALUES (?, ?)', [userID, pattern]);
+            }
+            console.log = (...args) => { logged.push(args.join(' ')); };
+            await migrate(old);
+            console.log = log;
+            assert.deepEqual(await old.all('SELECT userID, pattern, kind FROM RankTagRules ORDER BY userID, pattern'), [
+                { userID: alice, pattern: 'meta:', kind: 'excluded' },
+                { userID: alice, pattern: 'series:nier:automata', kind: 'excluded' },
+                { userID: alice, pattern: 'tagme', kind: 'excluded' },
+                { userID: bob, pattern: 'source:', kind: 'excluded' },
+            ]);
+            assert.ok(logged.some(line => line.includes('"series:nier:"') && line.includes(`user ${alice}`)));
+            assert.equal(await old.get(`SELECT name FROM sqlite_master WHERE name = 'RankExclusions'`), undefined);
+            assert.deepEqual(await old.all('PRAGMA foreign_key_check'), []);
+        } finally {
+            console.log = log;
             await old.close();
         }
     });

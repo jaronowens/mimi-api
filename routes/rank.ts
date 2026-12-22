@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { authenticate, parseId } from './middleware';
 import {
     getMatchup, recordComparison, listComparisons, undoLatest, listTagAffinities,
-    getRankExclusions, putRankExclusions, rebuild, getAgreement,
+    getTagKinds, putTagKinds, rebuild, getAgreement,
 } from '../service/rankService';
 import { getNodesWithIncludes } from '../service/mediaService';
 import { mergedSearchQuery } from '../service/savedSearchService';
@@ -16,7 +16,7 @@ import type { Matchup } from '../api-types/rank';
 // - GET /matchup: two media to compare, from a pool narrowed by GET /media filters or ?search=<saved search id>.
 // - POST /comparisons, GET /comparisons, DELETE /comparisons/latest: record, list and undo answers.
 // - GET /tags: the caller's tag affinities.
-// - GET /exclusions, PUT /exclusions: the tags and namespaces left out of ranking.
+// - GET /tag-kinds, PUT /tag-kinds: the caller's rules for which tags are content, identity or excluded.
 // - POST /rebuild: replay every comparison now.
 // - GET /agreement: how well rank scores follow the caller's star ratings.
 // None of them change views, chances or picks: the comparison app sends those through PATCH /user/media.
@@ -55,22 +55,22 @@ router.delete('/comparisons/latest', authenticate, async (req, res) => {
     res.json(await undoLatest(db, res.locals.user));
 });
 
-/* GET tag affinities: ?count=<n>&order=confident|affinity|uncertain&reverse=true|false. */
+/* GET tag affinities: ?count=<n>&order=confident|affinity|uncertain&reverse=true|false&kind=content|identity. */
 router.get('/tags', authenticate, async (req, res) => {
     const db = await req.app.locals.db;
     res.json(await listTagAffinities(db, res.locals.user, req.query));
 });
 
-/* GET the caller's exclusions: { patterns }. */
-router.get('/exclusions', authenticate, async (req, res) => {
+/* GET the caller's tag rules and each namespace's kind: { rules, namespaces } (specs/25-tag-kinds). */
+router.get('/tag-kinds', authenticate, async (req, res) => {
     const db = await req.app.locals.db;
-    res.json(await getRankExclusions(db, res.locals.user));
+    res.json(await getTagKinds(db, res.locals.user));
 });
 
-/* Replace the caller's exclusions with { patterns } and rebuild. 204. */
-router.put('/exclusions', authenticate, async (req, res) => {
+/* Replace the caller's tag rules with { rules: [{ pattern, kind }] } and rebuild. 204. */
+router.put('/tag-kinds', authenticate, async (req, res) => {
     const db = await req.app.locals.db;
-    await putRankExclusions(db, res.locals.user, req.body);
+    await putTagKinds(db, res.locals.user, req.body);
     res.sendStatus(204);
 });
 

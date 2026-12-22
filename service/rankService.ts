@@ -1,17 +1,19 @@
 /*
- * Tag ranking (specs/trueskill): comparisons, tag affinities, matchmaking, exclusions and agreement with ratings.
+ * Tag ranking (specs/trueskill): comparisons, tag affinities, matchmaking, tag kinds and agreement with ratings.
  * Comparisons are the source of truth; TagAffinities is a cache that a rebuild replays from them. Every function that
  * acts for a user takes the caller. Nothing here touches views, chances or picks: the comparison app sends those.
  */
 import createError from 'http-errors';
 import { CurrentUser } from '../entity/user';
-import { Agreement, AgreementItem, Comparison, ComparisonResult, RankExclusions, TagAffinityView } from '../entity/rank';
 import {
-    ComparisonRow, TagOrder,
+    Affinity, Agreement, AgreementItem, Comparison, ComparisonResult, NamespaceKind, TagAffinityView, TagKind, TagKinds, TagRule,
+} from '../entity/rank';
+import {
+    ComparisonRow, TagOrder, KindedTags,
     insertComparison, getRecentComparisons, getAllComparisons, deleteComparison, getComparedWith, getExposure, getTagMediaCounts,
-    getUserIDsComparingMedia, getUserIDsComparingTags, repointComparisons,
+    getUserIDsComparingMedia, getUserIDsComparingTags, getUserIDsComparingNamespace, repointComparisons,
     getAffinities, upsertAffinities, deleteAffinitiesForUser, deleteAffinitiesForTag, listAffinities,
-    getExclusions, replaceExclusions, renameExclusionPattern,
+    getRules, getRuleMaps, replaceRules, renameRulePattern, getNamespaceTagCounts,
     getRankState, setRankState, markStale,
     getEligibleTags, getRatedWithRankScores, deleteRankDataForUser,
 } from '../repository/rank';
@@ -20,7 +22,8 @@ import { getMedia } from '../repository/media';
 import { isHydrusOnline } from './fileSource';
 import {
     MODEL_VERSION, LOWER_BOUND_Z, EPSILON, ANCHOR_SAMPLE, OPPONENT_SAMPLE, RECENT_MATCHUPS, MATCHUP_TRIES, EXPOSURE_WEIGHT, MIN_TAG_MEDIA,
-    MIN_POOL_TAGS, MAX_EXCLUSIONS, applyComparison, winProbability, meanSigmaSq, withoutShared, normalizePattern,
+    MIN_POOL_TAGS, MAX_TAG_RULES, TAG_KINDS, DEFAULT_KINDS,
+    applyComparison, winProbability, meanSigmaSq, withoutShared, normalizePattern, resolveKind,
 } from './rankModel';
 import { parseMediaSearch } from '../util/queryParams';
 import { parseBody } from '../util/body';
@@ -28,6 +31,7 @@ import { withTransaction } from '../util/transaction';
 
 const RESULTS: ComparisonResult[] = ['left', 'right', 'draw'];
 const TAG_ORDERS: TagOrder[] = ['confident', 'affinity', 'uncertain'];
+const LISTED_KINDS: TagKind[] = ['content', 'identity'];
 const DEFAULT_LIST_COUNT = 50;
 const MAX_LIST_COUNT = 1000;
 const DEFAULT_AGREEMENT_COUNT = 10;
@@ -62,6 +66,16 @@ const parseListCount = (raw: unknown, fallback: number, max: number): number => 
     return Number(raw);
 }
 
+/*
+ * Applies one comparison to each kind's model in turn (specs/25-tag-kinds): the content tags of both sides, then the
+ * identity tags. Each model sees only its own tags, so content tags never share an update with identity tags. A tag has
+ * one kind, so the two never touch the same affinity. Returns the tag IDs it changed.
+ */
+const applyBothKinds = (affinities: Map<number, Affinity>, left: KindedTags, right: KindedTags, result: ComparisonResult): number[] => [
+    ...applyComparison(affinities, left.content, right.content, result),
+    ...applyComparison(affinities, left.identity, right.identity, result),
+];
+
 // Rebuilds and freshness
 
 /* Replays every comparison of the user, oldest first, into fresh affinities. Runs inside the caller's transaction. */
@@ -77,7 +91,7 @@ const rebuildInTransaction = async (db, userID: number): Promise<void> => {
             continue;
         }
         // getEligibleTags maps every ID it's given, and both IDs exist
-        applyComparison(affinities, tags.get(c.leftMediaID)!, tags.get(c.rightMediaID)!, c.result);
+        applyBothKinds(affinities, tags.get(c.leftMediaID)!, tags.get(c.rightMediaID)!, c.result);
     }
     await deleteAffinitiesForUser(db, userID);
     await upsertAffinities(db, userID, affinities, [...affinities.keys()]);
@@ -148,9 +162,9 @@ const recordComparison = async (db, user: CurrentUser, body: unknown): Promise<C
         // getEligibleTags maps every ID it's given
         const leftTags = tags.get(left)!;
         const rightTags = tags.get(right)!;
-        const tagIDs = [...new Set([...leftTags, ...rightTags])];
+        const tagIDs = [...new Set([...leftTags.content, ...leftTags.identity, ...rightTags.content, ...rightTags.identity])];
         const affinities = await getAffinities(db, user.id, tagIDs);
-        const changed = applyComparison(affinities, leftTags, rightTags, result);
+        const changed = applyBothKinds(affinities, leftTags, rightTags, result);
         await upsertAffinities(db, user.id, affinities, changed);
         await setRankState(db, user.id, MODEL_VERSION, false);
         return { id, left, right, result, createdAt };
@@ -177,11 +191,14 @@ const undoLatest = async (db, user: CurrentUser): Promise<Comparison> => {
     });
 }
 
-// Tags and exclusions
+// Tags and tag kinds
 
-/* GET /rank/tags: the caller's eligible tags that have an affinity. */
+/* GET /rank/tags: the caller's eligible tags that have an affinity, with their kind; `kind` keeps one kind. */
 const listTagAffinities = async (db, user: CurrentUser, query: Record<string, unknown>): Promise<TagAffinityView[]> => {
-    checkParams(query, ['count', 'order', 'reverse']);
+    checkParams(query, ['count', 'order', 'reverse', 'kind']);
+    if (query.kind !== undefined && !LISTED_KINDS.includes(query.kind as TagKind)) {
+        throw createError(400, `kind must be one of: ${LISTED_KINDS.join(', ')}`);
+    }
     const count = parseListCount(query.count, DEFAULT_LIST_COUNT, MAX_LIST_COUNT);
     const order = (query.order ?? 'confident') as TagOrder;
     if (!TAG_ORDERS.includes(order)) {
@@ -191,9 +208,10 @@ const listTagAffinities = async (db, user: CurrentUser, query: Record<string, un
         throw createError(400, 'reverse must be true or false');
     }
     await ensureFresh(db, user);
-    const rows = await listAffinities(db, user.id, order, query.reverse === 'true', count);
+    const rows = await listAffinities(db, user.id, order, query.reverse === 'true', count, query.kind as TagKind | undefined);
     return rows.map(row => ({
         name: row.name,
+        kind: row.kind,
         affinity: row.mu,
         sigma: row.sigma,
         lowerBound: row.mu - LOWER_BOUND_Z * row.sigma,
@@ -201,22 +219,58 @@ const listTagAffinities = async (db, user: CurrentUser, query: Record<string, un
     }));
 }
 
-const getRankExclusions = async (db, user: CurrentUser): Promise<RankExclusions> => {
-    return { patterns: await getExclusions(db, user.id) };
+/*
+ * GET /rank/tag-kinds: the caller's rules, and each namespace with a tag on some media item, with the kind it gets and
+ * where that came from: the caller's namespace rule, Mimi's default (general tags count as a default: content), or
+ * neither (fallback: content). Exact-tag rules are listed in `rules` but don't change a namespace's row.
+ */
+const getTagKinds = async (db, user: CurrentUser): Promise<TagKinds> => {
+    const rules = await getRules(db, user.id);
+    const byPattern = new Map(rules.map(rule => [rule.pattern, rule.kind]));
+    const namespaces: NamespaceKind[] = (await getNamespaceTagCounts(db)).map(({ namespace, tags }) => {
+        if (namespace === null) {
+            return { namespace, kind: 'content', source: 'default', tags };
+        }
+        const rule = byPattern.get(`${namespace}:`);
+        if (rule) {
+            return { namespace, kind: rule, source: 'rule', tags };
+        }
+        const fallback = DEFAULT_KINDS[namespace];
+        return fallback ? { namespace, kind: fallback, source: 'default', tags } : { namespace, kind: 'content', source: 'fallback', tags };
+    });
+    return { rules, namespaces };
 }
 
-/* PUT /rank/exclusions: replaces the caller's list with `{ patterns }` and rebuilds their affinities. */
-const putRankExclusions = async (db, user: CurrentUser, body: unknown): Promise<void> => {
-    const raw = parseBody(body, ['patterns']);
-    if (!Array.isArray(raw.patterns)) {
-        throw createError(400, 'patterns must be an array of tag names and namespace prefixes ending in ":"');
+/*
+ * PUT /rank/tag-kinds: replaces the caller's rules with `{ rules: [{ pattern, kind }] }` and rebuilds their affinities.
+ * Patterns are normalized like tag names. A bad body, a bad pattern (normalizePattern), an unknown kind, two rules for
+ * the same pattern, or more than MAX_TAG_RULES rules is a 400, and changes nothing.
+ */
+const putTagKinds = async (db, user: CurrentUser, body: unknown): Promise<void> => {
+    const raw = parseBody(body, ['rules']);
+    if (!Array.isArray(raw.rules)) {
+        throw createError(400, 'rules must be an array of { pattern, kind }');
     }
-    const patterns = [...new Set(raw.patterns.map(normalizePattern))].sort();
-    if (patterns.length > MAX_EXCLUSIONS) {
-        throw createError(400, `At most ${MAX_EXCLUSIONS} patterns`);
+    if (raw.rules.length > MAX_TAG_RULES) {
+        throw createError(400, `At most ${MAX_TAG_RULES} rules`);
     }
+    const rules: TagRule[] = raw.rules.map(item => {
+        const rule = parseBody(item, ['pattern', 'kind']);
+        if (!TAG_KINDS.includes(rule.kind as TagKind)) {
+            throw createError(400, `kind must be one of: ${TAG_KINDS.join(', ')}`);
+        }
+        return { pattern: normalizePattern(rule.pattern), kind: rule.kind as TagKind };
+    });
+    const seen = new Set<string>();
+    for (const { pattern } of rules) {
+        if (seen.has(pattern)) {
+            throw createError(400, `"${pattern}" has more than one rule`);
+        }
+        seen.add(pattern);
+    }
+    rules.sort((a, b) => a.pattern < b.pattern ? -1 : a.pattern > b.pattern ? 1 : 0);
     await withTransaction(db, async () => {
-        await replaceExclusions(db, user.id, patterns);
+        await replaceRules(db, user.id, rules);
         await rebuildInTransaction(db, user.id);
     });
 }
@@ -278,8 +332,8 @@ const best = <T>(items: T[], score: (item: T) => number, random: Random): T | un
 
 /*
  * The pool's media IDs: images (never videos) with a file, local or loaned from Hydrus (specs/19-hydrus-mirror), matching
- * the GET /media filters in `rawQuery`, with at least MIN_POOL_TAGS eligible tags, and those tags. `sort` and `count` are
- * ignored; `isVideo=true` gives an empty pool.
+ * the GET /media filters in `rawQuery`, with at least MIN_POOL_TAGS content tags, and those content tags. Matchmaking runs
+ * on the content model only (specs/25-tag-kinds). `sort` and `count` are ignored; `isVideo=true` gives an empty pool.
  */
 const matchupPool = async (db, userID: number, rawQuery: Record<string, unknown>): Promise<Map<number, number[]>> => {
     const { search } = parseMediaSearch(rawQuery, { allowIncludes: false });
@@ -291,13 +345,15 @@ const matchupPool = async (db, userID: number, rawQuery: Record<string, unknown>
     search.isVideo = false;
     const ids: number[] = (await getMedia(db, search, { userID, hydrusActive: await isHydrusOnline(db) })).map(row => row.id);
     const tags = await getEligibleTags(db, userID, ids);
-    return new Map([...tags].filter(([, tagIDs]) => tagIDs.length >= MIN_POOL_TAGS));
+    return new Map([...tags].map(([id, { content }]): [number, number[]] => [id, content])
+        .filter(([, content]) => content.length >= MIN_POOL_TAGS));
 }
 
 /*
  * GET /rank/matchup: two media from the pool whose answer should teach the most, and the predicted chance that the
  * first wins. Media the user has compared often, and tags too rare to teach anything about other media, count for less
- * (specs/24-matchmaking-exposure). `rawQuery` is GET /media filters (a saved search already laid under them by the route). Throws a 409
+ * (specs/24-matchmaking-exposure). Everything here uses content tags only: the pool, teachability, uncertainty and both
+ * win probabilities (specs/25-tag-kinds). `rawQuery` is GET /media filters (a saved search already laid under them by the route). Throws a 409
  * when no pair can be made. `options` lets tests fix the random source, the exploration rate and the exposure rules.
  */
 const getMatchup = async (
@@ -465,33 +521,44 @@ const getAgreement = async (db, user: CurrentUser, query: Record<string, unknown
 
 // Hooks for other services. Each runs inside the caller's transaction.
 
-/* A tag was renamed (not merged): exclusion patterns follow it. Affinities are keyed by tag ID, so they're unchanged. */
-const onTagRenamed = async (db, oldName: string, newName: string): Promise<void> => {
-    await renameExclusionPattern(db, oldName, newName);
+/*
+ * A tag was renamed (not merged): rules naming it follow it. Affinities are keyed by tag ID, so they stay, but the new
+ * name can give the tag another kind (`chacter:ahri` to `character:ahri`), so each user with a comparison involving it
+ * whose own rules now give it another kind rebuilds.
+ */
+const onTagRenamed = async (db, tagID: number, oldName: string, newName: string): Promise<void> => {
+    const users = await getUserIDsComparingTags(db, [tagID]);
+    const before = await getRuleMaps(db, users);
+    await renameRulePattern(db, oldName, newName);
+    const after = await getRuleMaps(db, users);
+    // getRuleMaps maps every user it's given
+    const changed = users.filter(userID => resolveKind(oldName, before.get(userID)!) !== resolveKind(newName, after.get(userID)!));
+    await markStale(db, changed, MODEL_VERSION);
 }
 
 /*
- * Every tag in namespace `oldNamespace` was renamed into `newNamespace` (specs/20-tag-namespaces): the `old:` exclusion
- * pattern becomes `new:` (dropped where the user already has `new:`). That can exclude tags that weren't excluded
- * before, so those users rebuild. Each tag's own rename or merge has already run its hook.
+ * Every tag in namespace `oldNamespace` was renamed into `newNamespace` (specs/20-tag-namespaces): the `old:` rule
+ * becomes `new:` (dropped where the user already has `new:`). The defaults may give the new namespace another kind, and
+ * the users whose rule moved may have another rule for it already, so every user with a comparison involving a tag now
+ * in the namespace rebuilds, as do the users whose rules changed. Each tag's own rename or merge has already run its hook.
  */
 const onNamespaceRenamed = async (db, oldNamespace: string, newNamespace: string): Promise<void> => {
-    const users = await renameExclusionPattern(db, `${oldNamespace}:`, `${newNamespace}:`);
-    await markStale(db, users, MODEL_VERSION);
+    const rewritten = await renameRulePattern(db, `${oldNamespace}:`, `${newNamespace}:`);
+    await markStale(db, [...rewritten, ...await getUserIDsComparingNamespace(db, newNamespace)], MODEL_VERSION);
 }
 
 /*
  * A tag is about to be merged into another. Call before its links move. Users with a comparison touching either tag
- * are marked stale, and so are users whose exclusions now name the surviving tag. The old tag's affinities go.
+ * are marked stale, and so are users whose rules now name the surviving tag. The old tag's affinities go.
  */
 const beforeTagMerged = async (db, oldTagID: number, oldName: string, survivorTagID: number, survivorName: string): Promise<void> => {
     const users = await getUserIDsComparingTags(db, [oldTagID, survivorTagID]);
-    const rewritten = await renameExclusionPattern(db, oldName, survivorName);
+    const rewritten = await renameRulePattern(db, oldName, survivorName);
     await markStale(db, [...users, ...rewritten], MODEL_VERSION);
     await deleteAffinitiesForTag(db, oldTagID);
 }
 
-/* A tag is about to be deleted. Call before its links go. Exclusion patterns naming it are kept. */
+/* A tag is about to be deleted. Call before its links go. Rules naming it are kept. */
 const beforeTagDeleted = async (db, tagID: number): Promise<void> => {
     await markStale(db, await getUserIDsComparingTags(db, [tagID]), MODEL_VERSION);
     await deleteAffinitiesForTag(db, tagID);
@@ -524,7 +591,7 @@ const mergeRankDataForMedia = async (db, fromID: number, toID: number): Promise<
 
 export {
     ensureFresh, rebuild, recordComparison, listComparisons, undoLatest, listTagAffinities,
-    getRankExclusions, putRankExclusions, getMatchup, getAgreement,
+    getTagKinds, putTagKinds, getMatchup, getAgreement,
     onTagRenamed, onNamespaceRenamed, beforeTagMerged, beforeTagDeleted, onMediaDeleted, onMediaTagsChanged, mergeRankDataForMedia, deleteRankDataForUser,
     averageRanks, MatchupOptions,
 };

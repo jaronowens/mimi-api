@@ -112,8 +112,8 @@ Delete the scratch database file (and its `-wal` and `-shm` files) to start it f
 | `/api/rank/comparisons` | GET | Lists the current user's comparisons, newest first. |
 | `/api/rank/comparisons/latest` | DELETE | Undoes the current user's newest comparison. |
 | `/api/rank/tags` | GET | Lists the current user's tag affinities. |
-| `/api/rank/exclusions` | GET | Returns the tags and namespaces the current user leaves out of ranking. |
-| `/api/rank/exclusions` | PUT | Replaces that list. Returns `204`. |
+| `/api/rank/tag-kinds` | GET | Returns the current user's tag rules, and whether each namespace counts as content, identity or excluded. |
+| `/api/rank/tag-kinds` | PUT | Replaces the current user's tag rules. Returns `204`. |
 | `/api/rank/rebuild` | POST | Rebuilds the current user's tag affinities from their comparisons. Returns `204`. |
 | `/api/rank/agreement` | GET | Compares rank scores with the current user's star ratings. |
 | `/api/hydrus` | GET | Returns the Hydrus connection (never its access key) and whether Hydrus answers. |
@@ -222,7 +222,7 @@ Tag names are trimmed, have their whitespace collapsed and are lowercased. White
 A new tag name (through `/tags` or `/media/:id`) gets `400` if it:
 
 - starts with `-`, because a leading `-` means negation in the `tags` parameter of `/media`;
-- ends with its first colon (`creator:`), because that's how a rank exclusion names a namespace;
+- ends with its first colon (`creator:`), because that's how a rank tag rule names a namespace;
 - is `*`, ends with `:*` or starts with `*:`, because those are search wildcards.
 
 A tag that already has such a name (from before these rules) can still be read, renamed, deleted and kept on media.
@@ -254,7 +254,7 @@ A tag's namespace is the text before its first colon, as in Hydrus: `series:nier
 | `GET /namespaces` | | `200` array of `{ namespace, tagCount, mediaCount }`, sorted by namespace | `401` |
 | `PUT /namespaces/:namespace` | `{ "name": "<new namespace>" }` | `200 { namespace, renamed, merged }` | `400` bad or unchanged name, `401`, `404` no tag has the namespace |
 
-`mediaCount` counts media items, mounted or not, with at least one tag in the namespace. Renaming a namespace renames each `old:sub` tag to `new:sub` in one transaction, the same way `PUT /tags/:tagName` does: a tag whose new name already exists merges into it, and saved searches and rank data follow. `old:*` terms in saved searches and the `old:` rank exclusion follow too. A new namespace can't be empty, contain `:` or `*`, or start with `-`.
+`mediaCount` counts media items, mounted or not, with at least one tag in the namespace. Renaming a namespace renames each `old:sub` tag to `new:sub` in one transaction, the same way `PUT /tags/:tagName` does: a tag whose new name already exists merges into it, and saved searches and rank data follow. `old:*` terms in saved searches and the `old:` rank tag rule follow too. A new namespace can't be empty, contain `:` or `*`, or start with `-`.
 
 With a Hydrus connection, each renamed tag reaches Hydrus at the item's next sync: the old tag is deleted from every service that has it, and the new one is added to the push service. Renaming a big namespace can mean hundreds of Hydrus edits, so preview it with a dry run (`POST /hydrus/sync` with `{ "dryRun": true }`) first.
 
@@ -488,13 +488,14 @@ curl "http://localhost:<port>/api/search/2/media?count=20&include=user" -H "Auth
 
 #### `/rank`
 
-Tag ranking learns which tags a user likes from which of two images they prefer. Each image is a team whose players are its tags, and the [OpenSkill](https://github.com/philihp/openskill.js) rating model (Plackett–Luce) updates an **affinity** for each tag after every answer. Affinities then give a **rank score** to any media item, including ones the user has never compared. The full design is in [specs/trueskill/claude-spec.md](specs/trueskill/claude-spec.md). Every route needs a token in multi-user mode, and all data is the caller's own.
+Tag ranking learns which tags a user likes from which of two images they prefer. Each image is a team whose players are its tags, and the [OpenSkill](https://github.com/philihp/openskill.js) rating model (Plackett–Luce) updates an **affinity** for each tag after every answer. Affinities then give a **rank score** to any media item, including ones the user has never compared. The full design is in [specs/trueskill/claude-spec.md](specs/trueskill/claude-spec.md), with tag kinds in [specs/25-tag-kinds/spec.md](specs/25-tag-kinds/spec.md). Every route needs a token in multi-user mode, and all data is the caller's own.
 
 - **Affinity:** a tag's learned value. Every tag starts at 0 (neutral): positive means the user tends to pick media with the tag, negative means they tend to pass on it. `sigma` is how uncertain it still is, and shrinks with each comparison.
 - **Lower bound:** `affinity - 3 × sigma`. Orders tag lists, so a tag with one lucky win doesn't top them.
-- **Rank score:** the mean affinity of a media item's tags, with tags that have no affinity yet counting as 0. `null` when none of its tags has one.
-- **Comparisons** are the source of truth: affinities are rebuilt from them whenever a tag is merged or deleted, the exclusion list changes, or a comparison is undone. Tags on both images cancel out and don't change.
-- **Exclusions** are tag names, or namespace prefixes ending in `:` (like `meta:`), that take no part in ranking.
+- **Tag kinds** ([specs/25-tag-kinds](specs/25-tag-kinds/spec.md)): every tag is **content** (what's in the picture: `cake`, `vibe:glamorous`), **identity** (who or what it is: `character:cait`, `creator:owler`) or **excluded** (no part in ranking). Each kind is its own model: a comparison updates the content tags of both images, then, separately, their identity tags, so a character is only ever weighed against characters and creators, never against a kind of scene. If either image has no tags of a kind left, that kind's model doesn't change.
+- **Kind rules:** a tag's kind is the first of: the user's rule naming the tag exactly, the user's rule for its namespace (`series:`), Mimi's default for its namespace, then content. The defaults are `character`, `person`, `creator`, `artist`, `series` and `copyright` as identity, and `meta` and `page` as excluded. A namespace is the text before a tag's first colon, so `series:nier:automata` is in `series`.
+- **Rank score:** the mean affinity of a media item's content tags, plus 0.25 × the mean affinity of its identity tags. Tags with no affinity yet count as 0, and a kind the item has no tags of adds 0. `null` when none of its non-excluded tags has an affinity.
+- **Comparisons** are the source of truth: affinities are rebuilt from them whenever a tag is merged or deleted, a rename changes a tag's kind, the user's rules change, or a comparison is undone. Tags on both images cancel out and don't change.
 - No `/rank` route changes `views`, `chances` or `picks`. The comparison app sends those through `PATCH /user/media`: one view and one chance for each image shown, and one pick for the winner.
 
 | Endpoint | Body | Success | Errors |
@@ -503,19 +504,20 @@ Tag ranking learns which tags a user likes from which of two images they prefer.
 | `POST /rank/comparisons` | `{ left, right, result }` | `201` the stored comparison | `400` bad body or the same media twice, `401`, `404` unknown media |
 | `GET /rank/comparisons` | | `200` array of comparisons, newest first | `400` bad `count`, `401` |
 | `DELETE /rank/comparisons/latest` | | `200` the removed comparison | `401`, `404` nothing to undo |
-| `GET /rank/tags` | | `200` array of `{ name, affinity, sigma, lowerBound, comparisons }` | `400` bad parameter, `401` |
-| `GET /rank/exclusions` | | `200` `{ patterns }` | `401` |
-| `PUT /rank/exclusions` | `{ patterns: [...] }` | `204` | `400` bad pattern or more than 200, `401` |
+| `GET /rank/tags` | | `200` array of `{ name, kind, affinity, sigma, lowerBound, comparisons }` | `400` bad parameter, `401` |
+| `GET /rank/tag-kinds` | | `200` `{ rules, namespaces }` | `401` |
+| `PUT /rank/tag-kinds` | `{ rules: [{ pattern, kind }] }` | `204` | `400` bad rule, a pattern twice, or more than 200, `401` |
 | `POST /rank/rebuild` | | `204` | `401` |
 | `GET /rank/agreement` | | `200` `{ items, correlation, aboveModel, belowModel }` | `400` bad `count`, `401` |
 
 **Parameters and fields:**
 
-- `GET /rank/matchup` takes the `GET /media` filters to narrow the pool, or `search=<id>` for a saved search, with any other filters laid over it. `sort` and `count` are ignored. `include` and `apps` work as on `GET /media` for the two nodes. The pool is images (never videos) with at least 3 tags that aren't excluded. Pairs the user has already compared never come back, and items from the last 20 matchups are avoided while there are others. Media the user has compared often are offered less, and tags on fewer than 3 media don't count toward how uncertain an item is, since learning them says nothing about other media. `winProbability` is the predicted chance that `left` wins.
+- `GET /rank/matchup` takes the `GET /media` filters to narrow the pool, or `search=<id>` for a saved search, with any other filters laid over it. `sort` and `count` are ignored. `include` and `apps` work as on `GET /media` for the two nodes. Matchmaking uses only the content model: the pool is images (never videos) with at least 3 content tags, a pair must differ in at least one content tag on each side, and `winProbability` comes from the content model. Identity tags still learn from every comparison where both images have some. Pairs the user has already compared never come back, and items from the last 20 matchups are avoided while there are others. Media the user has compared often are offered less, and tags on fewer than 3 media don't count toward how uncertain an item is, since learning them says nothing about other media. `winProbability` is the predicted chance that `left` wins.
 - `result` is `left`, `right` or `draw`. A comparison is `{ id, left, right, result, createdAt }`, where `left` and `right` are media IDs.
 - `GET /rank/comparisons?count=<n>`: default 50, at most 1,000.
-- `GET /rank/tags?count=<n>&order=<order>&reverse=true`: `order` is `confident` (the default, by lower bound), `affinity` or `uncertain` (by sigma), each highest first. `reverse=true` flips it, so `order=affinity&reverse=true` lists the tags the user likes least. `count` defaults to 50, at most 1,000.
-- Exclusion patterns are normalized like tag names. Renaming a tag rewrites patterns that name it; merging rewrites them to the surviving tag. Patterns for deleted tags stay in the list, and prefixes are never rewritten.
+- `GET /rank/tags?count=<n>&order=<order>&reverse=true&kind=<kind>`: `order` is `confident` (the default, by lower bound), `affinity` or `uncertain` (by sigma), each highest first. `reverse=true` flips it, so `order=affinity&reverse=true` lists the tags the user likes least. `kind` is `content` or `identity`; without it both are listed. `count` defaults to 50, at most 1,000. Excluded tags are never listed, and `comparisons` counts the updates from the tag's own kind's model.
+- `GET /rank/tag-kinds` answers the user's `rules`, and `namespaces`: each namespace with a tag on at least one media item, as `{ namespace, kind, source, tags }`. `namespace` is `null` for tags with no namespace, and `tags` counts that namespace's tags on media. `source` is `rule` (the user's namespace rule), `default` (Mimi's table, or general tags) or `fallback` (neither, so content: a namespace like a typo `chacter` shows up here). Rules naming one tag are listed in `rules` but don't change a namespace's row.
+- `PUT /rank/tag-kinds` replaces the user's rules and rebuilds their affinities. `kind` is `content`, `identity` or `excluded`. A pattern is a tag name, or a namespace followed by `:` (like `meta:`). A namespace pattern has exactly one colon, at the end: `series:nier:` is a `400`, while the tag `series:nier:automata` is fine. Patterns are normalized like tag names, and two rules for the same pattern are a `400`. Renaming a tag rewrites rules that name it, and merging rewrites them to the surviving tag, keeping their kind. Rules for deleted tags stay, and namespace rules follow a namespace rename.
 - `GET /rank/agreement?count=<n>` looks at the media the user has both rated and given a rank score. `correlation` is the Spearman correlation between the two (`null` with fewer than 10 items). `aboveModel` lists the media rated higher than their tags predict, `belowModel` lower, by the gap between their percentile ranks (`residual`, from -1 to 1). Up to `count` of each, default 10, at most 100.
 
 Matchups and comparisons look like this:

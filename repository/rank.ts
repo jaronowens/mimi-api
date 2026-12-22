@@ -1,10 +1,11 @@
 /*
- * Tag ranking tables (specs/trueskill): Comparisons, TagAffinities, RankExclusions and RankState. Plain SQL with every
+ * Tag ranking tables (specs/trueskill): Comparisons, TagAffinities, RankTagRules and RankState. Plain SQL with every
  * value bound; only fixed SQL text is interpolated. None of these open a transaction: service/rankService.ts runs
  * writes inside withTransaction.
  */
 import { chunk } from '../util/chunk';
-import { Affinity, ComparisonResult } from '../entity/rank';
+import { Affinity, ComparisonResult, TagRule } from '../entity/rank';
+import { DEFAULT_KINDS, IDENTITY_WEIGHT, TagKind } from '../service/rankModel';
 
 type ComparisonRow = {
     id: number,
@@ -17,31 +18,54 @@ type ComparisonRow = {
 
 type TagOrder = 'confident' | 'affinity' | 'uncertain';
 
-/*
- * True when the tag name `nameExpr` is excluded for the user bound to the one `?`: a pattern names it, or is a prefix
- * ending in ':' that it starts with. substr, not LIKE: tag names can contain '_' and '%'.
- * service/rankModel.ts isExcluded is the same rule in TypeScript; the two must stay in step.
- */
-const excludedSQL = (nameExpr: string): string => `EXISTS (
-    SELECT 1 FROM RankExclusions rx
-    WHERE rx.userID = ?
-      AND (rx.pattern = ${nameExpr}
-           OR (substr(rx.pattern, -1) = ':' AND substr(${nameExpr}, 1, length(rx.pattern)) = rx.pattern)))`;
+/* A media item's eligible tag IDs, by kind (specs/25-tag-kinds). */
+type KindedTags = { content: number[], identity: number[] };
 
 /*
- * A media item's rank score: the mean affinity of its eligible tags, a tag with no affinity counting as 0 (neutral),
- * or NULL when none of its eligible tags has one. `mediaExpr` is fixed SQL naming the media ID. Binds the user twice.
- * The one definition of the rank score: GET /media, matchups and agreement all use it.
+ * Tag kinds in SQL (specs/25-tag-kinds). service/rankModel.ts resolveKind is the same rule in TypeScript; the two must
+ * stay in step. A query joins kindJoins for a Tags alias, then reads kindExpr for it:
+ *   kindJoins('t') binds the user twice: the rule naming the tag exactly, and the rule for its namespace (`series:`).
+ *   kindExpr('t') is the first of those, Mimi's default for the namespace, then 'content'.
+ * The defaults' CASE is fixed text built from DEFAULT_KINDS, never from a request. Both joins use RankTagRules' primary key.
  */
-const rankScoreSQL = (mediaExpr: string): string => `(
-    SELECT CASE WHEN COUNT(ta.tagID) > 0 THEN CAST(SUM(COALESCE(ta.mu, 0)) AS REAL) / COUNT(*) END
+const DEFAULT_KINDS_ENTRIES = Object.entries(DEFAULT_KINDS);
+for (const [namespace, kind] of DEFAULT_KINDS_ENTRIES) {
+    // they're interpolated, so make sure they can't break out of the string literal
+    if (!/^[a-z]+$/.test(namespace) || !/^[a-z]+$/.test(kind)) {
+        throw new Error(`DEFAULT_KINDS entries must be lowercase letters: ${namespace} -> ${kind}`);
+    }
+}
+const defaultKindSQL = (namespaceExpr: string): string =>
+    `CASE ${namespaceExpr} ${DEFAULT_KINDS_ENTRIES.map(([namespace, kind]) => `WHEN '${namespace}' THEN '${kind}'`).join(' ')} END`;
+
+const kindJoins = (tagAlias: string): string => `
+    LEFT JOIN RankTagRules ${tagAlias}_rx ON ${tagAlias}_rx.userID = ? AND ${tagAlias}_rx.pattern = ${tagAlias}.name
+    LEFT JOIN RankTagRules ${tagAlias}_rn ON ${tagAlias}_rn.userID = ? AND ${tagAlias}_rn.pattern = ${tagAlias}.namespace || ':'`;
+
+const kindExpr = (tagAlias: string): string =>
+    `COALESCE(${tagAlias}_rx.kind, ${tagAlias}_rn.kind, ${defaultKindSQL(`${tagAlias}.namespace`)}, 'content')`;
+
+/*
+ * A media item's rank score: the mean affinity of its content tags, plus IDENTITY_WEIGHT times the mean affinity of its
+ * identity tags (specs/25-tag-kinds). A tag with no affinity counts as 0 (neutral), and a kind the item has no tags of
+ * adds 0. NULL when none of its non-excluded tags has an affinity. `mediaExpr` is fixed SQL naming the media ID. Binds
+ * the user three times (rankScoreParams). The one definition of the rank score: GET /media and agreement use it.
+ */
+const rankScoreSQL = (mediaExpr: string): string => {
+    const kind = kindExpr('rt');
+    const mean = (k: TagKind) => `COALESCE(
+        SUM(CASE WHEN ${kind} = '${k}' THEN COALESCE(ta.mu, 0.0) END) / SUM(CASE WHEN ${kind} = '${k}' THEN 1.0 END), 0.0)`;
+    return `(
+    SELECT CASE WHEN COUNT(ta.tagID) > 0 THEN ${mean('content')} + ${IDENTITY_WEIGHT} * ${mean('identity')} END
     FROM Media_Tags rmt
     JOIN Tags rt ON rt.id = rmt.tagID
+    ${kindJoins('rt')}
     LEFT JOIN TagAffinities ta ON ta.userID = ? AND ta.tagID = rmt.tagID
-    WHERE rmt.mediaID = ${mediaExpr} AND NOT ${excludedSQL('rt.name')})`;
+    WHERE rmt.mediaID = ${mediaExpr} AND ${kind} <> 'excluded')`;
+}
 
 /* The parameters rankScoreSQL binds, in order. */
-const rankScoreParams = (userID: number): number[] => [userID, userID];
+const rankScoreParams = (userID: number): number[] => [userID, userID, userID];
 
 const placeholders = (items: unknown[]): string => items.map(() => '?').join(', ');
 
@@ -122,6 +146,17 @@ const getUserIDsComparingMedia = async (db, mediaIDs: number[]): Promise<number[
     return [...users];
 }
 
+/* The users with a comparison where either item has a tag in `namespace`. */
+const getUserIDsComparingNamespace = async (db, namespace: string): Promise<number[]> => {
+    const rows = await db.all(
+        `SELECT DISTINCT c.userID FROM Comparisons c
+         WHERE EXISTS (SELECT 1 FROM Media_Tags mt JOIN Tags t ON t.id = mt.tagID
+                       WHERE t.namespace = ? AND mt.mediaID IN (c.leftMediaID, c.rightMediaID))`,
+        [namespace]
+    );
+    return rows.map(row => row.userID);
+}
+
 /* The users with a comparison where either item has any of `tagIDs`. Call before the tag's links change. */
 const getUserIDsComparingTags = async (db, tagIDs: number[]): Promise<number[]> => {
     const rows = await db.all(
@@ -198,45 +233,73 @@ const TAG_ORDER: Record<TagOrder, [string, string]> = {
     uncertain: ['ta.sigma DESC, t.name', 'ta.sigma ASC, t.name'],
 };
 
-/* GET /rank/tags: the user's eligible tags that have an affinity, in `order`, at most `count`. */
-const listAffinities = async (db, userID: number, order: TagOrder, reverse: boolean, count: number) => {
+/*
+ * GET /rank/tags: the user's eligible tags that have an affinity, with their kind, in `order`, at most `count`. With
+ * `kind`, only tags of that kind. Excluded tags never appear.
+ */
+const listAffinities = async (db, userID: number, order: TagOrder, reverse: boolean, count: number, kind?: TagKind) => {
     return db.all(
-        `SELECT t.name AS name, ta.mu AS mu, ta.sigma AS sigma, ta.comparisons AS comparisons
+        `SELECT t.name AS name, ta.mu AS mu, ta.sigma AS sigma, ta.comparisons AS comparisons, ${kindExpr('t')} AS kind
          FROM TagAffinities ta JOIN Tags t ON t.id = ta.tagID
-         WHERE ta.userID = ? AND NOT ${excludedSQL('t.name')}
+         ${kindJoins('t')}
+         WHERE ta.userID = ? AND ${kindExpr('t')} <> 'excluded' ${kind ? `AND ${kindExpr('t')} = ?` : ''}
          ORDER BY ${TAG_ORDER[order][reverse ? 1 : 0]}
          LIMIT ?`,
-        [userID, userID, count]
+        [userID, userID, userID, ...(kind ? [kind] : []), count]
     );
 }
 
-// Exclusions
+// Tag rules (specs/25-tag-kinds)
 
-const getExclusions = async (db, userID: number): Promise<string[]> => {
-    return (await db.all('SELECT pattern FROM RankExclusions WHERE userID = ? ORDER BY pattern', [userID])).map(row => row.pattern);
+/* The user's rules, by pattern. */
+const getRules = async (db, userID: number): Promise<TagRule[]> => {
+    return db.all('SELECT pattern, kind FROM RankTagRules WHERE userID = ? ORDER BY pattern', [userID]);
 }
 
-const replaceExclusions = async (db, userID: number, patterns: string[]): Promise<void> => {
-    await db.run('DELETE FROM RankExclusions WHERE userID = ?', [userID]);
-    for (const pattern of patterns) {
-        await db.run('INSERT INTO RankExclusions (userID, pattern) VALUES (?, ?)', [userID, pattern]);
+/* The rules of each of `userIDs`, as pattern-to-kind maps. A user with no rules gets an empty map. */
+const getRuleMaps = async (db, userIDs: number[]): Promise<Map<number, Map<string, TagKind>>> => {
+    const maps = new Map<number, Map<string, TagKind>>(userIDs.map(id => [id, new Map()]));
+    for (const ids of chunk(userIDs)) {
+        const rows = await db.all(`SELECT userID, pattern, kind FROM RankTagRules WHERE userID IN (${placeholders(ids)})`, ids);
+        // every ID is in the map from the start
+        rows.forEach(row => maps.get(row.userID)!.set(row.pattern, row.kind));
+    }
+    return maps;
+}
+
+const replaceRules = async (db, userID: number, rules: TagRule[]): Promise<void> => {
+    await db.run('DELETE FROM RankTagRules WHERE userID = ?', [userID]);
+    for (const { pattern, kind } of rules) {
+        await db.run('INSERT INTO RankTagRules (userID, pattern, kind) VALUES (?, ?, ?)', [userID, pattern, kind]);
     }
 }
 
 /*
- * Rewrites the pattern `oldName` to `newName` for every user, for a tag rename or merge. A user who already has
- * `newName` keeps one copy. Returns the users whose patterns changed.
+ * Rewrites the pattern `oldPattern` to `newPattern` for every user, keeping its kind, for a tag or namespace rename or
+ * a merge. A user who already has a rule for `newPattern` keeps that one. Returns the users whose rules changed.
  */
-const renameExclusionPattern = async (db, oldName: string, newName: string): Promise<number[]> => {
-    const users = (await db.all('SELECT userID FROM RankExclusions WHERE pattern = ?', [oldName])).map(row => row.userID);
+const renameRulePattern = async (db, oldPattern: string, newPattern: string): Promise<number[]> => {
+    const users = (await db.all('SELECT userID FROM RankTagRules WHERE pattern = ?', [oldPattern])).map(row => row.userID);
     if (users.length > 0) {
         await db.run(
-            'INSERT OR IGNORE INTO RankExclusions (userID, pattern) SELECT userID, ? FROM RankExclusions WHERE pattern = ?',
-            [newName, oldName]
+            'INSERT OR IGNORE INTO RankTagRules (userID, pattern, kind) SELECT userID, ?, kind FROM RankTagRules WHERE pattern = ?',
+            [newPattern, oldPattern]
         );
-        await db.run('DELETE FROM RankExclusions WHERE pattern = ?', [oldName]);
+        await db.run('DELETE FROM RankTagRules WHERE pattern = ?', [oldPattern]);
     }
     return users;
+}
+
+/*
+ * Each namespace with at least one tag on a media item, and how many such tags it has; `null` is the tags with no
+ * namespace. Namespaces whose tags are all on no media are left out. Sorted, with null last.
+ */
+const getNamespaceTagCounts = async (db): Promise<{ namespace: string | null, tags: number }[]> => {
+    return db.all(
+        `SELECT t.namespace AS namespace, COUNT(*) AS tags FROM Tags t
+         WHERE EXISTS (SELECT 1 FROM Media_Tags mt WHERE mt.tagID = t.id)
+         GROUP BY t.namespace ORDER BY t.namespace IS NULL, t.namespace`
+    );
 }
 
 // State
@@ -267,23 +330,42 @@ const markStale = async (db, userIDs: number[], modelVersion: number): Promise<v
 // Tags and scores
 
 /*
- * The eligible tags (not excluded for the user) of each of `mediaIDs`, as tag IDs. Media with no eligible tags (or
- * no Media row) map to [].
+ * The eligible tags (not excluded for the user) of each of `mediaIDs`, as tag IDs split by kind. Media with no eligible
+ * tags (or no Media row) map to empty lists.
  */
-const getEligibleTags = async (db, userID: number, mediaIDs: number[]): Promise<Map<number, number[]>> => {
-    const byMedia = new Map<number, number[]>(mediaIDs.map(id => [id, []]));
+const getEligibleTags = async (db, userID: number, mediaIDs: number[]): Promise<Map<number, KindedTags>> => {
+    const byMedia = new Map<number, KindedTags>(mediaIDs.map(id => [id, { content: [], identity: [] }]));
     for (const ids of chunk(mediaIDs)) {
         const rows = await db.all(
-            `SELECT mt.mediaID AS mediaID, mt.tagID AS tagID
-             FROM Media_Tags mt JOIN Tags t ON t.id = mt.tagID
-             WHERE mt.mediaID IN (${placeholders(ids)}) AND NOT ${excludedSQL('t.name')}
-             ORDER BY mt.mediaID, mt.tagID`,
-            [...ids, userID]
+            `SELECT mediaID, tagID, kind FROM (
+                 SELECT mt.mediaID AS mediaID, mt.tagID AS tagID, ${kindExpr('t')} AS kind
+                 FROM Media_Tags mt JOIN Tags t ON t.id = mt.tagID
+                 ${kindJoins('t')}
+                 WHERE mt.mediaID IN (${placeholders(ids)}))
+             WHERE kind <> 'excluded'
+             ORDER BY mediaID, tagID`,
+            [userID, userID, ...ids]
         );
-        // every ID is in the map from the start
-        rows.forEach(row => byMedia.get(row.mediaID)!.push(row.tagID));
+        // every ID is in the map from the start, and kind is content or identity
+        rows.forEach(row => byMedia.get(row.mediaID)![row.kind as 'content' | 'identity'].push(row.tagID));
     }
     return byMedia;
+}
+
+/*
+ * The kind of each tag named in `names` for the user, by name, straight from kindSQL. For tests that check it against
+ * resolveKind; names with no Tags row are left out.
+ */
+const getTagKinds = async (db, userID: number, names: string[]): Promise<Map<string, TagKind>> => {
+    const kinds = new Map<string, TagKind>();
+    for (const batch of chunk(names)) {
+        const rows = await db.all(
+            `SELECT t.name AS name, ${kindExpr('t')} AS kind FROM Tags t ${kindJoins('t')} WHERE t.name IN (${placeholders(batch)})`,
+            [userID, userID, ...batch]
+        );
+        rows.forEach(row => kinds.set(row.name, row.kind));
+    }
+    return kinds;
 }
 
 /* The rank score of each of `mediaIDs` that has a Media row: a number, or null. */
@@ -314,19 +396,19 @@ const getRatedWithRankScores = async (db, userID: number): Promise<{ mediaID: nu
 
 /* Removes all of a user's ranking data. */
 const deleteRankDataForUser = async (db, userID: number): Promise<void> => {
-    for (const table of ['Comparisons', 'TagAffinities', 'RankExclusions', 'RankState']) {
+    for (const table of ['Comparisons', 'TagAffinities', 'RankTagRules', 'RankState']) {
         await db.run(`DELETE FROM ${table} WHERE userID = ?`, [userID]);
     }
 }
 
 export {
-    ComparisonRow, TagOrder,
+    ComparisonRow, TagOrder, KindedTags,
     rankScoreSQL, rankScoreParams,
     insertComparison, getComparison, getRecentComparisons, getAllComparisons, deleteComparison, getComparedWith,
     getExposure, getTagMediaCounts,
-    getUserIDsComparingMedia, getUserIDsComparingTags, repointComparisons,
+    getUserIDsComparingMedia, getUserIDsComparingTags, getUserIDsComparingNamespace, repointComparisons,
     getAffinities, upsertAffinities, deleteAffinitiesForUser, deleteAffinitiesForTag, listAffinities,
-    getExclusions, replaceExclusions, renameExclusionPattern,
+    getRules, getRuleMaps, replaceRules, renameRulePattern, getNamespaceTagCounts,
     getRankState, setRankState, markStale,
-    getEligibleTags, getRankScores, getRatedWithRankScores, deleteRankDataForUser,
+    getEligibleTags, getTagKinds, getRankScores, getRatedWithRankScores, deleteRankDataForUser,
 };

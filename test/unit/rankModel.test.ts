@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import {
-    MU0, SIGMA0, applyComparison, winProbability, meanSigmaSq, isExcluded, normalizePattern, withoutShared,
+    MU0, SIGMA0, applyComparison, winProbability, meanSigmaSq, namespaceOf, resolveKind, normalizePattern, withoutShared,
 } from '../../service/rankModel';
 import { Affinity } from '../../entity/rank';
 
@@ -107,23 +107,40 @@ describe('rankModel', () => {
         assert.deepEqual(withoutShared([1, 2, 2, 3], [3, 4]), [[1, 2], [4]]);
     });
 
-    describe('exclusions', () => {
-        it('matches a whole tag name or a namespace prefix ending in ":"', () => {
-            const patterns = ['meta:', 'tagme'];
-            assert.ok(isExcluded('tagme', patterns));
-            assert.ok(isExcluded('meta:jpeg', patterns));
-            assert.ok(!isExcluded('tagme2', patterns));
-            assert.ok(!isExcluded('metadata', patterns));
-            // a pattern without ':' is a whole name, never a prefix
-            assert.ok(!isExcluded('elf', ['el']));
-            // still a string prefix, not the namespace: colons past the first count (specs/20-tag-namespaces)
-            assert.ok(isExcluded('series:nier:automata', ['series:nier:']));
-            assert.ok(!isExcluded('series:nier (series)', ['series:nier:']));
-            // characters that are wildcards in LIKE are plain here
-            assert.ok(isExcluded('a_b%', ['a_b%']));
-            assert.ok(!isExcluded('axb', ['a_b']));
-            assert.ok(isExcluded('x_%:y', ['x_%:']));
-            assert.ok(!isExcluded('xab:y', ['x_%:']));
+    describe('tag kinds (specs/25-tag-kinds)', () => {
+        const rules = (entries: [string, string][]) => new Map(entries) as Map<string, any>;
+
+        it('takes the namespace from before the first colon, like the Tags.namespace column', () => {
+            assert.equal(namespaceOf('character:ahri'), 'character');
+            assert.equal(namespaceOf('series:nier:automata'), 'series');
+            assert.equal(namespaceOf('elf'), null);
+            assert.equal(namespaceOf(':)'), null);
+        });
+
+        it('resolves an exact rule, then a namespace rule, then the default, then content', () => {
+            const own = rules([['character:', 'content'], ['character:ahri', 'excluded'], ['vibe:', 'identity']]);
+            assert.equal(resolveKind('character:ahri', own), 'excluded', 'an exact rule beats a namespace rule');
+            assert.equal(resolveKind('character:gwen', own), 'content', 'a rule beats the default');
+            assert.equal(resolveKind('creator:owler', own), 'identity', 'the default beats the fallback');
+            assert.equal(resolveKind('vibe:calm', own), 'identity');
+            assert.equal(resolveKind('chacter:ahri', own), 'content', 'an unknown namespace is content');
+            assert.equal(resolveKind('elf', own), 'content');
+            // a colon in a subtag means nothing: series:nier:automata is in series
+            assert.equal(resolveKind('series:nier:automata', rules([['series:', 'excluded']])), 'excluded');
+            assert.equal(resolveKind('series:nier:automata', rules([['series:nier:', 'content']])), 'identity');
+        });
+
+        it('defaults identity, excluded and content namespaces', () => {
+            const none = rules([]);
+            for (const namespace of ['character', 'person', 'creator', 'artist', 'series', 'copyright']) {
+                assert.equal(resolveKind(`${namespace}:x`, none), 'identity', namespace);
+            }
+            for (const namespace of ['meta', 'page']) {
+                assert.equal(resolveKind(`${namespace}:x`, none), 'excluded', namespace);
+            }
+            for (const namespace of ['title', 'rating', 'species', 'collection', 'source', 'studio']) {
+                assert.equal(resolveKind(`${namespace}:x`, none), 'content', namespace);
+            }
         });
 
         it('normalizes patterns like tag names, and 400s on bad ones', () => {
@@ -132,8 +149,10 @@ describe('rankModel', () => {
             // the first-colon rule, as for tag names (specs/20-tag-namespaces)
             assert.equal(normalizePattern('Creator : '), 'creator:');
             assert.equal(normalizePattern('series : honkai: star rail'), 'series:honkai: star rail');
-            for (const bad of ['', '   ', '-elf', 3, null]) {
-                assert.throws(() => normalizePattern(bad), (err: any) => err.status === 400);
+            // an exact tag name can have colons in its subtag
+            assert.equal(normalizePattern('series:nier:automata'), 'series:nier:automata');
+            for (const bad of ['', '   ', '-elf', 3, null, 'series:nier:', ':', ' : ']) {
+                assert.throws(() => normalizePattern(bad), (err: any) => err.status === 400, String(bad));
             }
         });
     });

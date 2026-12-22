@@ -109,7 +109,7 @@ describe('loaned media while Hydrus is offline', () => {
         await request(app).get(`/api/rank/matchup?tags=${tags}`).expect(409);
         assert.deepEqual((await request(app).get('/api/rank/tags').expect(200)).body, before);
         // a rebuild replays the comparisons whatever the pool holds
-        await request(app).put('/api/rank/exclusions').send({ patterns: [] }).expect(204);
+        await request(app).put('/api/rank/tag-kinds').send({ rules: [] }).expect(204);
         assert.deepEqual((await request(app).get('/api/rank/tags').expect(200)).body, before);
     });
 

@@ -32,7 +32,7 @@ const parseNamespace = (raw: unknown, label: string): string => {
 /**
  * PUT /namespaces/:namespace: renames every tag in the namespace, `old:sub` to `new:sub`, in one transaction. Each goes
  * through the same rename-or-merge as PUT /tags/:tagName, so links, saved searches and rank data follow it, and a tag
- * whose new name exists merges into it. Then the `old:` exclusion pattern and `old:*` saved-search terms follow.
+ * whose new name exists merges into it. Then the `old:` rank tag rule and `old:*` saved-search terms follow.
  * Throws a 404 if no tag has the namespace, and a 400 for a bad new name or the same one.
  */
 const renameNamespace = async (db, rawNamespace: unknown, rawNewName: unknown): Promise<NamespaceRename> => {
