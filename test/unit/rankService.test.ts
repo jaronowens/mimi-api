@@ -432,6 +432,7 @@ describe('rankService', () => {
                 await deleteUserDataForMedia(db, a);
                 // a real media delete removes its tag links too; foreign keys refuse the delete otherwise
                 await db.run('DELETE FROM Media_Tags WHERE mediaID = ?', [a]);
+                await db.run('DELETE FROM Media_DisplayTags WHERE mediaID = ?', [a]);
                 await db.run('DELETE FROM Media WHERE id = ?', [a]);
             });
             assert.equal(await stale(alice), 1);

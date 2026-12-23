@@ -3,7 +3,7 @@ import request from 'supertest';
 import { createMultiUserApp, createTestApp, insertTagLink, bearer, tagsQuery } from '../helpers';
 import { FIXTURE_TAGS } from '../fixtures/tags';
 
-const NODE_KEYS = ['extension', 'fileSource', 'height', 'id', 'imageHash', 'imageURL', 'isVideo', 'name', 'previewURL', 'source', 'tags', 'width'];
+const NODE_KEYS = ['displayTags', 'extension', 'fileSource', 'height', 'id', 'imageHash', 'imageURL', 'isVideo', 'name', 'previewURL', 'source', 'tags', 'width'];
 const COMPARISON_KEYS = ['createdAt', 'id', 'left', 'result', 'right'];
 
 /* Asserts a 401 with the Bearer challenge. */
@@ -200,7 +200,7 @@ describe('/rank', () => {
             assert.equal(body.namespaces.at(-1).namespace, null, 'general tags come last');
             // a namespace whose only tags are on no media isn't listed
             assert.ok(!('chacter' in byNamespace));
-            await db.run(`DELETE FROM Media_Tags WHERE mediaID = ? AND tagID = (SELECT id FROM Tags WHERE name = 'vibe:calm')`, [video]);
+            await db.run(`DELETE FROM Media_DisplayTags WHERE mediaID = ? AND tagID = (SELECT id FROM Tags WHERE name = 'vibe:calm')`, [video]);
             await call('put', '/api/rank/tag-kinds', carol).send({ rules: [] }).expect(204);
         });
 

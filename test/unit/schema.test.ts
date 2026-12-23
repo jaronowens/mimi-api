@@ -24,9 +24,9 @@ describe('migrate', () => {
     beforeEach(async () => { db = await createTestDb(); });
     afterEach(async () => { await db.close(); });
 
-    it('takes an empty database to version 7, stamped with the application id', async () => {
-        assert.equal(CURRENT_VERSION, 7);
-        assert.equal((await db.get('PRAGMA user_version')).user_version, 7);
+    it('takes an empty database to version 8, stamped with the application id', async () => {
+        assert.equal(CURRENT_VERSION, 8);
+        assert.equal((await db.get('PRAGMA user_version')).user_version, 8);
         assert.equal((await db.get('PRAGMA application_id')).application_id, APPLICATION_ID);
     });
 
@@ -34,7 +34,7 @@ describe('migrate', () => {
         const tables = (await db.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")).map(row => row.name);
         assert.deepEqual(tables.sort(), [
             'AppDocuments', 'AppMediaData', 'Collections', 'Collections_Media', 'Comparisons', 'DeletedMedia', 'HydrusFileDomains', 'HydrusFiles', 'HydrusMedia', 'HydrusTags',
-            'Local', 'Media', 'Media_Tags',
+            'Local', 'Media', 'Media_DisplayTags', 'Media_Tags',
             'RankState', 'RankTagRules', 'SavedSearches', 'Settings', 'TagAffinities', 'Tags', 'UserApps', 'UserMedia', 'Users',
         ]);
         const expected: Record<string, string[]> = {
@@ -43,6 +43,7 @@ describe('migrate', () => {
             Media: ['id', 'type', 'isMounted', 'imageHash', 'sourceID', 'perceptualHash', 'tagsEditedAt'],
             Tags: ['id', 'name'],
             Media_Tags: ['mediaID', 'tagID'],
+            Media_DisplayTags: ['mediaID', 'tagID'],
             Users: ['id', 'username', 'displayName', 'pinHash', 'createdAt'],
             Settings: ['key', 'value'],
             Collections: ['id', 'userID', 'name', 'description', 'coverMediaID', 'tags', 'isPublic', 'position', 'createdAt', 'updatedAt'],
@@ -72,7 +73,7 @@ describe('migrate', () => {
         assert.deepEqual(indexes.sort(), [
             'idx_appmediadata_mediaID', 'idx_collections_media_mediaID', 'idx_collections_user_position',
             'idx_comparisons_left', 'idx_comparisons_pair', 'idx_comparisons_right', 'idx_comparisons_user',
-            'idx_deletedmedia_deletedAt', 'idx_hydrusfiledomains_service', 'idx_local_directoryPath', 'idx_local_imageHash', 'idx_local_mediaID', 'idx_media_tags_tagID',
+            'idx_deletedmedia_deletedAt', 'idx_hydrusfiledomains_service', 'idx_local_directoryPath', 'idx_local_imageHash', 'idx_local_mediaID', 'idx_media_displaytags_tagID', 'idx_media_tags_tagID',
             'idx_savedsearches_user_position', 'idx_tagaffinities_tag', 'idx_tags_namespace', 'idx_tags_subtag',
             'idx_usermedia_mediaID', 'idx_usermedia_user_chances', 'idx_usermedia_user_picks', 'idx_usermedia_user_rating',
             'idx_usermedia_user_reaction', 'idx_usermedia_user_views',
@@ -376,6 +377,22 @@ describe('migrate', () => {
             assert.deepEqual(await old.all('PRAGMA foreign_key_check'), []);
         } finally {
             console.log = log;
+            await old.close();
+        }
+    });
+
+    it('migration 8 starts every item\'s display tags as its stored tags', async () => {
+        const old = await openEmpty();
+        try {
+            await migrateTo(old, 7);
+            const [a, b] = await insertTestMedia(old, 3);
+            await old.run(`INSERT INTO Tags (id, name) VALUES (1, 'x'), (2, 'y'), (3, 'unused')`);
+            await old.run('INSERT INTO Media_Tags (mediaID, tagID) VALUES (?, 1), (?, 2), (?, 2)', [a, a, b]);
+            await migrateTo(old, 8);
+            const links = (table: string) => old.all(`SELECT mediaID, tagID FROM ${table} ORDER BY mediaID, tagID`);
+            assert.deepEqual(await links('Media_DisplayTags'), [{ mediaID: a, tagID: 1 }, { mediaID: a, tagID: 2 }, { mediaID: b, tagID: 2 }]);
+            assert.deepEqual(await links('Media_DisplayTags'), await links('Media_Tags'));
+        } finally {
             await old.close();
         }
     });

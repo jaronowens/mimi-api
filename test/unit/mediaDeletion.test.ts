@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict';
-import { createTestDb, insertMountedTestMedia, insertTestMedia, insertTestUser, insertTagLink } from '../helpers';
+import { createTestDb, insertMountedTestMedia, insertTestMedia, insertTestUser, insertTagLink, insertDisplayLink } from '../helpers';
 import {
     insertDeletedMedia, listDeletedMedia, getDeletedMedia, deleteDeletedMedia, isBlacklisted,
 } from '../../repository/deletedMedia';
@@ -13,6 +13,7 @@ const dependents = async (db, id: number): Promise<Record<string, number>> => {
         Collections_Media: await count('SELECT COUNT(*) AS n FROM Collections_Media WHERE mediaID = ?'),
         covers: await count('SELECT COUNT(*) AS n FROM Collections WHERE coverMediaID = ?'),
         Media_Tags: await count('SELECT COUNT(*) AS n FROM Media_Tags WHERE mediaID = ?'),
+        Media_DisplayTags: await count('SELECT COUNT(*) AS n FROM Media_DisplayTags WHERE mediaID = ?'),
         UserMedia: await count('SELECT COUNT(*) AS n FROM UserMedia WHERE mediaID = ?'),
         AppMediaData: await count('SELECT COUNT(*) AS n FROM AppMediaData WHERE mediaID = ?'),
         HydrusMedia: await count('SELECT COUNT(*) AS n FROM HydrusMedia WHERE mediaID = ?'),
@@ -21,11 +22,11 @@ const dependents = async (db, id: number): Promise<Record<string, number>> => {
     };
 }
 
-const ALL_ONE = { Collections_Media: 1, covers: 1, Media_Tags: 2, UserMedia: 2, AppMediaData: 1, HydrusMedia: 1, HydrusTags: 1, Media: 1 };
-const ALL_ZERO = { Collections_Media: 0, covers: 0, Media_Tags: 0, UserMedia: 0, AppMediaData: 0, HydrusMedia: 0, HydrusTags: 0, Media: 0 };
+const ALL_ONE = { Collections_Media: 1, covers: 1, Media_Tags: 2, Media_DisplayTags: 3, UserMedia: 2, AppMediaData: 1, HydrusMedia: 1, HydrusTags: 1, Media: 1 };
+const ALL_ZERO = { Collections_Media: 0, covers: 0, Media_Tags: 0, Media_DisplayTags: 0, UserMedia: 0, AppMediaData: 0, HydrusMedia: 0, HydrusTags: 0, Media: 0 };
 
 /*
- * Gives each of `ids` one row in every dependent table (two tags, two users' UserMedia), a collection of its own with it
+ * Gives each of `ids` one row in every dependent table (two tags and a display-only one, two users' UserMedia), a collection of its own with it
  * as the cover (with `partner` in it too), and a comparison by user b against `partner`.
  */
 const seed = async (db, ids: number[], users: { a: number, b: number }, partner: number) => {
@@ -38,6 +39,7 @@ const seed = async (db, ids: number[], users: { a: number, b: number }, partner:
         await db.run('INSERT INTO Collections_Media (collectionID, mediaID, position) VALUES (?, ?, 1)', [collectionID, partner]);
         await insertTagLink(db, id, 'cat');
         await insertTagLink(db, id, 'blurry');
+        await insertDisplayLink(db, id, 'animal');
         for (const user of [users.a, users.b]) {
             await db.run('INSERT INTO UserMedia (userID, mediaID, rating, createdAt, updatedAt) VALUES (?, ?, 3, 0, 0)', [user, id]);
         }
@@ -108,7 +110,7 @@ describe('deleteMedia and purgeMediaRows', () => {
         assert.equal((await db.get('SELECT COUNT(*) AS n FROM Collections_Media WHERE mediaID = ?', [partner])).n, 2);
         assert.equal((await db.get('SELECT COUNT(*) AS n FROM Comparisons WHERE leftMediaID = ?', [target])).n, 1);
         // the tags themselves stay
-        assert.equal((await db.get('SELECT COUNT(*) AS n FROM Tags')).n, 2);
+        assert.equal((await db.get('SELECT COUNT(*) AS n FROM Tags')).n, 3);
         assert.deepEqual(await db.all('PRAGMA foreign_key_check'), []);
     });
 

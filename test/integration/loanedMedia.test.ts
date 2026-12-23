@@ -32,7 +32,7 @@ describe('loaned media in media responses', () => {
         res = await request(app).get(`/api/media/${image.id}`).expect(200);
         assert.deepEqual(res.body, {
             id: image.id, name: `${image.hash}.jpg`, width: 640, height: 480, extension: 'jpg', isVideo: false, source: null,
-            tags: [], imageURL: `${TEST_BASE}/hydrus/files/${image.hash}`, imageHash: image.hash,
+            tags: [], displayTags: [], imageURL: `${TEST_BASE}/hydrus/files/${image.hash}`, imageHash: image.hash,
             previewURL: `${TEST_BASE}/thumbnails/${image.hash.slice(0, 2)}/${image.hash}-900.webp`, fileSource: 'hydrus',
             isMounted: false, files: [], hydrus: null,
         });

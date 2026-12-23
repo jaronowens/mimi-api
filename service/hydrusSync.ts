@@ -18,7 +18,7 @@ import { getBlacklistedHashes } from '../repository/deletedMedia';
 import { purgeMediaRows } from './mediaDeletionService';
 import { HYDRUS_FILETYPE_TERM } from '../util/fileTypes';
 import { planItem, mimiForm, ratingFromHydrus, reactionFromHydrus, reactionToHydrus, FieldInput, Plan } from './hydrusPlanner';
-import { setMediaTagsInTransaction } from './tagService';
+import { writeStoredTags, setDisplayTagsInTransaction } from './tagService';
 import { writeUserMediaInTransaction } from './userMediaService';
 import { withTransaction } from '../util/transaction';
 import type { HydrusSyncTotals, HydrusSyncItem, HydrusSyncReport } from '../api-types/hydrus';
@@ -37,7 +37,7 @@ type SyncReport = HydrusSyncReport;
 
 const emptyTotals = (): SyncTotals => ({
     checked: 0, linked: 0, mimiTagsAdded: 0, mimiTagsRemoved: 0, hydrusTagsAdded: 0, hydrusTagsRemoved: 0,
-    mimiRatingsChanged: 0, hydrusRatingsChanged: 0, conflicts: 0, skippedItems: 0, created: 0, pruned: 0,
+    mimiRatingsChanged: 0, hydrusRatingsChanged: 0, conflicts: 0, skippedItems: 0, displayTagsChanged: 0, created: 0, pruned: 0,
 });
 
 const newReport = (dryRun: boolean): SyncReport => ({
@@ -57,12 +57,26 @@ type Context = {
 /* Whether Hydrus has this file in a local file domain (not only in the trash, and not deleted). */
 const isLinked = isInLocalDomain;
 
+/* A file's tags across the synced services, in Mimi's form, without the ones Mimi can't hold. */
+const tagForms = (byService: Map<string, string[]>, services: string[]): Set<string> =>
+    new Set(services.flatMap(key => byService.get(key) ?? []).map(mimiForm).filter(name => name !== null));
+
 /* Normalized display tags that aren't storage tags, across the synced services. */
 const countDisplayOnly = (meta: HydrusFileMetadata, services: string[]): number => {
-    const forms = (lists: (string[] | undefined)[]) => new Set(lists.flatMap(list => list ?? []).map(mimiForm).filter(name => name !== null));
-    const stored = forms(services.map(key => meta.storageTags.get(key)));
-    return [...forms(services.map(key => meta.displayTags.get(key)))].filter(name => !stored.has(name)).length;
+    const stored = tagForms(meta.storageTags, services);
+    return [...tagForms(meta.displayTags, services)].filter(name => !stored.has(name)).length;
 }
+
+/*
+ * An item's display tags (specs/26-display-tags): the ones Hydrus shows, plus any of `mimiTags` (its stored tags in Mimi)
+ * that no synced service has stored, which Hydrus had no say in.
+ */
+const displayNames = (meta: HydrusFileMetadata, services: string[], mimiTags: string[]): Set<string> => {
+    const stored = tagForms(meta.storageTags, services);
+    return new Set([...tagForms(meta.displayTags, services), ...mimiTags.filter(name => !stored.has(name))]);
+}
+
+const sameNames = (a: string[], b: Set<string>): boolean => a.length === b.size && a.every(name => b.has(name));
 
 /* Storage tags of the synced services, without the ones Mimi can't hold (they're never recorded). */
 const recordableTags = (meta: HydrusFileMetadata, services: string[]): Map<string, string[]> =>
@@ -102,6 +116,7 @@ const syncBatchInTransaction = async (
         const ids = batch.map(row => row.id);
         const records = await getHydrusRecords(db, ids);
         const mimiTags = await getTagNamesByMedia(db, ids);
+        const shownTags = await getTagNamesByMedia(db, ids, { display: true });
         const userID = connection.userID;
         const userRows = userID === null ? new Map() : new Map((await getUserMediaRows(db, userID, ids)).map(row => [row.mediaID, row]));
         const { ratingService, reactionService } = connection;
@@ -199,6 +214,12 @@ const syncBatchInTransaction = async (
                 totals.hydrusTagsRemoved += actions.delete?.length ?? 0;
             }
             totals.conflicts += conflicts.length;
+            if (ctx.dryRun) {
+                // an estimate: Hydrus still shows the tags a real sync would delete, and can't say what new ones imply
+                const names = displayNames(meta, services, plan.mimiTags);
+                Object.values(plan.hydrusActions).flatMap(actions => actions.delete ?? []).forEach(raw => names.delete(mimiForm(raw)!));
+                totals.displayTagsChanged += sameNames(shownTags.get(row.id)!, names) ? 0 : 1;
+            }
             if (item.mimi || item.hydrus || item.conflicts || item.skipped) {
                 items.push(item);
             }
@@ -247,7 +268,13 @@ const syncBatchInTransaction = async (
             const now = Date.now();
             for (const { row, plan, record, ratingValid, reactionValid } of planned) {
                 if (plan.mimiTagsAdded.length > 0 || plan.mimiTagsRemoved.length > 0) {
-                    await setMediaTagsInTransaction(db, row.id, plan.mimiTags);
+                    await writeStoredTags(db, row.id, plan.mimiTags);
+                }
+                // every planned row was linked, so it has metadata; after a write, what Hydrus has now
+                const current = fresh.get(row.imageHash) ?? metadata.get(row.imageHash)!;
+                const names = displayNames(current, services, plan.mimiTags);
+                if (!sameNames(shownTags.get(row.id)!, names) && await setDisplayTagsInTransaction(db, row.id, [...names])) {
+                    totals.displayTagsChanged++;
                 }
                 const fields: { rating?: number | null, reaction?: Reaction | null } = {};
                 if (plan.rating?.mimi) {
@@ -260,13 +287,11 @@ const syncBatchInTransaction = async (
                     // Mimi only takes a rating or reaction when they sync, which needs a linked user
                     await writeUserMediaInTransaction(db, userID!, [{ mediaID: row.id, fields }], now);
                 }
-                const stored = fresh.get(row.imageHash);
                 const next: HydrusRecord = {
                     mediaID: row.id,
                     userID,
                     tagServices: [...services],
-                    // every planned row was linked, so it has metadata
-                    tags: recordableTags(stored ?? metadata.get(row.imageHash)!, services),
+                    tags: recordableTags(current, services),
                     // a value that couldn't be read this time keeps its old record
                     // a valid value had an input, so the plan has that field
                     ratingService: ratingValid ? ratingService : (ratingsSync ? record?.ratingService ?? null : null),

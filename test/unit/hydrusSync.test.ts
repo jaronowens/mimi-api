@@ -67,7 +67,7 @@ describe('hydrusSync', () => {
         assert.equal(report.dryRun, true);
         assert.deepEqual(report.totals, {
             checked: 4, linked: 2, mimiTagsAdded: 2, mimiTagsRemoved: 0, hydrusTagsAdded: 1, hydrusTagsRemoved: 0,
-            mimiRatingsChanged: 1, hydrusRatingsChanged: 2, conflicts: 1, skippedItems: 0, created: 0, pruned: 0,
+            mimiRatingsChanged: 1, hydrusRatingsChanged: 2, conflicts: 1, skippedItems: 0, displayTagsChanged: 1, created: 0, pruned: 0,
         });
     });
 

@@ -5,16 +5,21 @@ import { HYDRUS_FILE_COLUMNS } from './hydrusFiles';
 
 const tableName: string = 'Media';
 
-/**
- * A Media row's tag names as a JSON array, sorted by name ('[]' if it has none). Used as a column in queries on Media.
- * json_group_array keeps tags that contain commas intact, which GROUP_CONCAT wouldn't.
- */
-const TAGS_COLUMN: string = `(
+const tagNamesColumn = (table: 'Media_Tags' | 'Media_DisplayTags', alias: string): string => `(
     SELECT json_group_array(name) FROM (
-        SELECT Tags.name AS name FROM Media_Tags JOIN Tags ON Tags.id = Media_Tags.tagID
-        WHERE Media_Tags.mediaID = Media.id
+        SELECT Tags.name AS name FROM ${table} JOIN Tags ON Tags.id = ${table}.tagID
+        WHERE ${table}.mediaID = Media.id
         ORDER BY Tags.name)
-) AS tags`;
+) AS ${alias}`;
+
+/**
+ * A Media row's stored tag names as a JSON array, sorted by name ('[]' if it has none). Used as a column in queries on
+ * Media. json_group_array keeps tags that contain commas intact, which GROUP_CONCAT wouldn't.
+ */
+const TAGS_COLUMN: string = tagNamesColumn('Media_Tags', 'tags');
+
+/* The two tag columns of a media node: its stored tags and its display tags (specs/26-display-tags). */
+const NODE_TAGS_COLUMNS: string = `${TAGS_COLUMN}, ${tagNamesColumn('Media_DisplayTags', 'displayTags')}`;
 
 /* Table names can't be bound as SQL parameters, so only allow known source tables to be interpolated. */
 const SOURCE_TABLES: string[] = ['Local'];
@@ -83,10 +88,19 @@ const escapeLike = (value: string): string => value.replace(/[\\%_]/g, '\\$&');
 /* The Tags column each kind of term matches on (specs/20-tag-namespaces): all three are indexed. */
 const TERM_COLUMNS: Record<TagTerm['kind'], string> = { tag: 'Tags.name', namespace: 'Tags.namespace', subtag: 'Tags.subtag' };
 
-/* One tag term as an (NOT) EXISTS over the Media row's tags. The term's name is bound by the caller. */
-const tagTermClause = (term: TagTerm): string => `${term.negated ? 'NOT ' : ''}EXISTS (
-            SELECT 1 FROM Media_Tags JOIN Tags ON Tags.id = Media_Tags.tagID
-            WHERE Media_Tags.mediaID = Media.id AND ${TERM_COLUMNS[term.kind]} = ?)`;
+/*
+ * One tag term: whether the Media row has it (or, negated, doesn't) in its stored or its display tags
+ * (specs/26-display-tags). Adds its parameters to `params`.
+ */
+const tagTermClause = (term: TagTerm, params: unknown[]): string => {
+    const has = ['Media_Tags', 'Media_DisplayTags'].map(table => {
+        params.push(term.name);
+        return `EXISTS (
+            SELECT 1 FROM ${table} JOIN Tags ON Tags.id = ${table}.tagID
+            WHERE ${table}.mediaID = Media.id AND ${TERM_COLUMNS[term.kind]} = ?)`;
+    });
+    return `${term.negated ? 'NOT ' : ''}(${has.join(' OR ')})`;
+}
 
 /* A rating, picks, views or chances filter as one clause over `column`, which is already COALESCEd where a missing row counts as 0. */
 const rangeClause = (column: string, item: { min: number, max: number | null }, params: unknown[]): string => {
@@ -193,10 +207,7 @@ const mediaQueryParts = (search: MediaSearch, joinUser: boolean, userID: number 
     }
     // terms in a group are ORed; the groups are ANDed with everything else
     for (const group of search.tags ?? []) {
-        where.push(`(${group.map(term => {
-            params.push(term.name);
-            return tagTermClause(term);
-        }).join(' OR ')})`);
+        where.push(`(${group.map(term => tagTermClause(term, params)).join(' OR ')})`);
     }
     if (search.reaction !== undefined) {
         const reactions = search.reaction.filter(item => item !== 'none');
@@ -278,7 +289,7 @@ const getMedia = async (db, search: MediaSearch = {}, { userID, withUserColumns 
     }
 
     return db.all(`
-        SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN}, Media.isMounted,
+        SELECT Media.id AS id, Media.imageHash, ${NODE_TAGS_COLUMNS}, Media.isMounted,
                Local.name, Local.extension, Local.isVideo, Local.imageURL, Local.source,
                Local.width, Local.height, ${HYDRUS_FILE_COLUMNS}${userColumns}${rankColumn}
         FROM ${from}
@@ -322,7 +333,7 @@ const synchronizeMedia = async (db, reset: boolean = true) => {
  */
 const getMediaById = async (db, id: number) => {
     return db.get(`
-        SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN}, Media.isMounted,
+        SELECT Media.id AS id, Media.imageHash, ${NODE_TAGS_COLUMNS}, Media.isMounted,
                Local.name, Local.extension, Local.isVideo, Local.imageURL, Local.source,
                Local.width, Local.height, ${HYDRUS_FILE_COLUMNS}
         FROM ${tableName}
@@ -340,7 +351,7 @@ const getMediaRowsByIds = async (db, ids: number[]) => {
     const rows: any[] = [];
     for (const idChunk of chunk(ids)) {
         rows.push(...await db.all(`
-            SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN}, Media.isMounted,
+            SELECT Media.id AS id, Media.imageHash, ${NODE_TAGS_COLUMNS}, Media.isMounted,
                    Local.name, Local.extension, Local.isVideo, Local.imageURL, Local.source,
                    Local.width, Local.height, ${HYDRUS_FILE_COLUMNS}
             FROM ${tableName}
@@ -382,7 +393,7 @@ const UNMOUNTED_WHERE: string = `Media.isMounted = 0
 const getUnmountedMedia = async (db, { count, offset = 0 }: { count?: number, offset?: number } = {}) => {
     const page = count === undefined ? 'LIMIT -1 OFFSET ?' : 'LIMIT ? OFFSET ?';
     return db.all(`
-        SELECT Media.id AS id, Media.imageHash, Media.isMounted, ${TAGS_COLUMN} FROM ${tableName}
+        SELECT Media.id AS id, Media.imageHash, Media.isMounted, ${NODE_TAGS_COLUMNS} FROM ${tableName}
         WHERE ${UNMOUNTED_WHERE}
         ORDER BY Media.id
         ${page}`, count === undefined ? [offset] : [count, offset]);
@@ -568,10 +579,12 @@ const getMountedMediaIDs = async (db, ids: number[]): Promise<Set<number>> => {
     return result;
 }
 
-/* Removes every tag link of `ids`. The tags themselves stay. */
+/* Removes every tag link of `ids`, stored and display. The tags themselves stay. */
 const deleteMediaTagsForMedia = async (db, ids: number[]): Promise<void> => {
     for (const idChunk of chunk(ids)) {
-        await db.run(`DELETE FROM Media_Tags WHERE mediaID IN (${idChunk.map(() => '?').join(', ')})`, idChunk);
+        const marks = idChunk.map(() => '?').join(', ');
+        await db.run(`DELETE FROM Media_Tags WHERE mediaID IN (${marks})`, idChunk);
+        await db.run(`DELETE FROM Media_DisplayTags WHERE mediaID IN (${marks})`, idChunk);
     }
 }
 

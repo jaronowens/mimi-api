@@ -42,6 +42,7 @@ export interface HydrusSyncTotals {
     hydrusRatingsChanged: number; // rating and reaction values Hydrus took from Mimi
     conflicts: number;
     skippedItems: number;
+    displayTagsChanged: number; // items whose display tags changed (specs/26-display-tags); a dry run estimates it
     created: number; // loaned rows made for new files in the mirrored domains (specs/19-hydrus-mirror); a dry run counts them
     pruned: number; // rows removed because they only mirrored Hydrus and their file left the mirror; a dry run counts them
 }

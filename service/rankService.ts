@@ -541,9 +541,12 @@ const onTagRenamed = async (db, tagID: number, oldName: string, newName: string)
  * becomes `new:` (dropped where the user already has `new:`). The defaults may give the new namespace another kind, and
  * the users whose rule moved may have another rule for it already, so every user with a comparison involving a tag now
  * in the namespace rebuilds, as do the users whose rules changed. Each tag's own rename or merge has already run its hook.
+ * With `keepOldRule`, for when some tags stay in the old namespace, its rule is copied and not moved.
  */
-const onNamespaceRenamed = async (db, oldNamespace: string, newNamespace: string): Promise<void> => {
-    const rewritten = await renameRulePattern(db, `${oldNamespace}:`, `${newNamespace}:`);
+const onNamespaceRenamed = async (
+    db, oldNamespace: string, newNamespace: string, { keepOldRule = false }: { keepOldRule?: boolean } = {},
+): Promise<void> => {
+    const rewritten = await renameRulePattern(db, `${oldNamespace}:`, `${newNamespace}:`, { keepOld: keepOldRule });
     await markStale(db, [...rewritten, ...await getUserIDsComparingNamespace(db, newNamespace)], MODEL_VERSION);
 }
 
@@ -570,7 +573,7 @@ const onMediaDeleted = async (db, mediaID: number): Promise<void> => {
 }
 
 /*
- * These media items' tags changed (links added or removed). Replay reads each item's current tags, so every user with
+ * These media items' display tags changed (links added or removed). Replay reads each item's current tags, so every user with
  * a comparison involving them rebuilds before their affinities are next read.
  */
 const onMediaTagsChanged = async (db, mediaIDs: number[]): Promise<void> => {

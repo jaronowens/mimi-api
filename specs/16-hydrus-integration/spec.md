@@ -115,6 +115,8 @@ how much a later display-tag spec would add.
 
 ### Paving the way for display tags
 
+*Replaced by [spec 26](../26-display-tags/spec.md), which keeps display tags in their own table instead of `Media_Tags`.*
+
 A later spec will bring Hydrus's display tags into Mimi, so tags implied by parents can be searched and can get tag
 affinities. Tag ranking reads `Media_Tags` directly, so any tag placed there gets an affinity without changes to
 ranking. How affinity should treat a parent and its child (one signal counted twice, or two related ones) is a

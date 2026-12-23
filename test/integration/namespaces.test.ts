@@ -103,7 +103,7 @@ describe('PUT /namespaces/:namespace', () => {
     const tagsOf = async (mediaID: number) => (await request(app).get(`/api/media/${mediaID}`).expect(200)).body.tags;
 
     it('renames each tag, merging those whose new name exists, and reports the counts', async () => {
-        await rename('artist', 'Creator').expect(200, { namespace: 'creator', renamed: 1, merged: 1 });
+        await rename('artist', 'Creator').expect(200, { namespace: 'creator', renamed: 1, merged: 1, skipped: 0 });
         await request(app).get('/api/tags?namespace=artist').expect(200, []);
         await request(app).get('/api/tags?namespace=creator').expect(200, ['creator:incase', 'creator:legoman', 'creator:owler']);
         assert.deepEqual(await tagsOf(ids[0]), ['creator:incase', 'creator:owler', 'elf']);

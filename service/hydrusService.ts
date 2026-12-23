@@ -16,6 +16,8 @@ import {
     HydrusClient, HydrusClientFactory, HydrusService, HydrusAccess, HydrusAuthError, HydrusUnreachableError, PERMISSIONS, SERVICE_TYPES,
 } from './hydrusClient';
 import { HydrusSyncJob } from './hydrusSyncJob';
+import { resetDisplayTags } from '../repository/tags';
+import { onMediaTagsChanged } from './rankService';
 import { withTransaction } from '../util/transaction';
 import type { HydrusConnectionStatus, HydrusSyncResponse } from '../api-types/hydrus';
 
@@ -278,7 +280,10 @@ const saveConnection = async (
     };
 }
 
-/* DELETE /hydrus: removes the connection and the record. Mimi's tags and user data stay; Hydrus isn't contacted. */
+/*
+ * DELETE /hydrus: removes the connection and the record. Mimi's stored tags and user data stay; Hydrus isn't contacted.
+ * Display tags go back to the stored tags (specs/26-display-tags), since no sync will correct them any more.
+ */
 const deleteConnection = async (db, job: HydrusSyncJob, user: CurrentUser): Promise<void> => {
     await requireLinkedUser(db, user);
     if (job.status().state === 'running') {
@@ -287,6 +292,7 @@ const deleteConnection = async (db, job: HydrusSyncJob, user: CurrentUser): Prom
     await withTransaction(db, async () => {
         await deleteAllHydrusRecords(db);
         await deleteHydrusConnection(db);
+        await onMediaTagsChanged(db, await resetDisplayTags(db));
     });
     hydrusAvailabilityFor(db)?.markOffline('the Hydrus connection was removed');
 }

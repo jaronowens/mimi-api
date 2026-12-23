@@ -41,6 +41,7 @@ type FakeFile = {
     importedAt: number; // seconds, the time_imported every current domain reports
     deleteReason?: string;
     tags: Map<string, Set<string>>; // storage tags by service
+    siblings: Map<string, Record<string, string>>; // stored tag to the tag shown in its place, by service
     parents: Map<string, string[]>; // extra display-only tags by service, standing in for parents
     ratings: Record<string, number | boolean | null>;
 };
@@ -53,6 +54,7 @@ type FileSpec = {
     bytes?: Buffer; // the file's contents; a few bytes made from the hash by default (they don't hash to it)
     importedAt?: number; // seconds; by default a little later for each file added, so import order follows addFile order
     tags?: Record<string, string[]>;
+    siblings?: Record<string, Record<string, string>>;
     parents?: Record<string, string[]>;
     ratings?: Record<string, number | boolean | null>;
 };
@@ -87,7 +89,7 @@ class FakeHydrus {
 
     private imports = 0;
 
-    addFile(hash: string, { domains = [KEYS.myFiles], tags = {}, parents = {}, ratings = {}, mime = 'image/png', width = 640, height = 480, bytes, importedAt }: FileSpec = {}): void {
+    addFile(hash: string, { domains = [KEYS.myFiles], tags = {}, siblings = {}, parents = {}, ratings = {}, mime = 'image/png', width = 640, height = 480, bytes, importedAt }: FileSpec = {}): void {
         const importOrder = ++this.imports;
         this.files.set(hash, {
             domains: new Set(domains),
@@ -98,6 +100,7 @@ class FakeHydrus {
             importOrder,
             importedAt: importedAt ?? FAKE_IMPORT_EPOCH + importOrder,
             tags: new Map(Object.entries(tags).map(([key, list]) => [key, new Set(list.map(clean))])),
+            siblings: new Map(Object.entries(siblings)),
             parents: new Map(Object.entries(parents)),
             ratings: { [KEYS.score]: null, [KEYS.favorites]: null, [KEYS.came]: 0, ...ratings },
         });
@@ -171,7 +174,8 @@ class FakeHydrus {
         }
         const tagServices = this.services.filter(service => service.type === 5).map(service => service.key);
         const storageTags = new Map(tagServices.map(key => [key, [...(file.tags.get(key) ?? [])].sort()]));
-        const displayTags = new Map(tagServices.map(key => [key, [...new Set([...(storageTags.get(key) ?? []), ...(file.parents.get(key) ?? [])])].sort()]));
+        const shown = (key: string) => (storageTags.get(key) ?? []).map(tag => file.siblings.get(key)?.[tag] ?? tag);
+        const displayTags = new Map(tagServices.map(key => [key, [...new Set([...shown(key), ...(file.parents.get(key) ?? [])])].sort()]));
         const importTimes = Object.fromEntries([...file.domains].map(key => [key, file.importedAt]));
         return { hash, known: true, currentFileServices: [...file.domains], importTimes, storageTags, displayTags, ratings: { ...file.ratings },
             mime: file.mime, size: file.bytes.length, width: file.width, height: file.height };

@@ -4,7 +4,7 @@
  */
 import createError from 'http-errors';
 import { NamespaceRename, NamespaceSummary } from '../entity/tag';
-import { getTagsInNamespace, listNamespaces as listNamespaceRows } from '../repository/tags';
+import { getTagsInNamespace, isImpliedOnly, listNamespaces as listNamespaceRows } from '../repository/tags';
 import { normalizeTag } from '../util/tags';
 import { withTransaction } from '../util/transaction';
 import { renameOrMergeInTransaction } from './tagService';
@@ -33,7 +33,9 @@ const parseNamespace = (raw: unknown, label: string): string => {
  * PUT /namespaces/:namespace: renames every tag in the namespace, `old:sub` to `new:sub`, in one transaction. Each goes
  * through the same rename-or-merge as PUT /tags/:tagName, so links, saved searches and rank data follow it, and a tag
  * whose new name exists merges into it. Then the `old:` rank tag rule and `old:*` saved-search terms follow.
- * Throws a 404 if no tag has the namespace, and a 400 for a bad new name or the same one.
+ * Tags that only Hydrus's siblings or parents give (specs/26-display-tags) are skipped, since the next sync would bring
+ * them back; if any are, the `old:` rule is kept as well as copied, so they keep their kind.
+ * Throws a 404 if no tag has the namespace, a 400 for a bad new name or the same one, and a 409 if every tag is skipped.
  */
 const renameNamespace = async (db, rawNamespace: unknown, rawNewName: unknown): Promise<NamespaceRename> => {
     if (rawNewName === undefined) {
@@ -50,9 +52,20 @@ const renameNamespace = async (db, rawNamespace: unknown, rawNewName: unknown): 
         if (tags.length === 0) {
             throw createError(404, `No tag has the namespace "${namespace}"`);
         }
+        // before any rename: a merge can change which tags are only implied
+        const own: typeof tags = [];
+        for (const tag of tags) {
+            if (!(await isImpliedOnly(db, tag.id))) {
+                own.push(tag);
+            }
+        }
+        const skipped = tags.length - own.length;
+        if (own.length === 0) {
+            throw createError(409, `Every tag in "${namespace}" only comes from Hydrus's tag siblings or parents: change them in Hydrus`);
+        }
         let renamed = 0;
         let merged = 0;
-        for (const tag of tags) {
+        for (const tag of own) {
             const outcome = await renameOrMergeInTransaction(db, tag, `${newNamespace}:${tag.subtag}`);
             if (outcome === 'renamed') {
                 renamed++;
@@ -60,9 +73,9 @@ const renameNamespace = async (db, rawNamespace: unknown, rawNewName: unknown): 
                 merged++;
             }
         }
-        await onNamespaceRenamed(db, namespace, newNamespace);
+        await onNamespaceRenamed(db, namespace, newNamespace, { keepOldRule: skipped > 0 });
         await renameNamespaceInSavedSearches(db, namespace, newNamespace);
-        return { namespace: newNamespace, renamed, merged };
+        return { namespace: newNamespace, renamed, merged, skipped };
     });
 }
 

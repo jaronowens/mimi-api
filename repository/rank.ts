@@ -57,7 +57,7 @@ const rankScoreSQL = (mediaExpr: string): string => {
         SUM(CASE WHEN ${kind} = '${k}' THEN COALESCE(ta.mu, 0.0) END) / SUM(CASE WHEN ${kind} = '${k}' THEN 1.0 END), 0.0)`;
     return `(
     SELECT CASE WHEN COUNT(ta.tagID) > 0 THEN ${mean('content')} + ${IDENTITY_WEIGHT} * ${mean('identity')} END
-    FROM Media_Tags rmt
+    FROM Media_DisplayTags rmt
     JOIN Tags rt ON rt.id = rmt.tagID
     ${kindJoins('rt')}
     LEFT JOIN TagAffinities ta ON ta.userID = ? AND ta.tagID = rmt.tagID
@@ -124,7 +124,7 @@ const getTagMediaCounts = async (db, tagIDs: number[]): Promise<Map<number, numb
     const counts = new Map<number, number>();
     for (const ids of chunk(tagIDs)) {
         const rows = await db.all(
-            `SELECT tagID, COUNT(*) AS n FROM Media_Tags WHERE tagID IN (${placeholders(ids)}) GROUP BY tagID`,
+            `SELECT tagID, COUNT(*) AS n FROM Media_DisplayTags WHERE tagID IN (${placeholders(ids)}) GROUP BY tagID`,
             ids
         );
         rows.forEach(row => counts.set(row.tagID, row.n));
@@ -150,7 +150,7 @@ const getUserIDsComparingMedia = async (db, mediaIDs: number[]): Promise<number[
 const getUserIDsComparingNamespace = async (db, namespace: string): Promise<number[]> => {
     const rows = await db.all(
         `SELECT DISTINCT c.userID FROM Comparisons c
-         WHERE EXISTS (SELECT 1 FROM Media_Tags mt JOIN Tags t ON t.id = mt.tagID
+         WHERE EXISTS (SELECT 1 FROM Media_DisplayTags mt JOIN Tags t ON t.id = mt.tagID
                        WHERE t.namespace = ? AND mt.mediaID IN (c.leftMediaID, c.rightMediaID))`,
         [namespace]
     );
@@ -161,7 +161,7 @@ const getUserIDsComparingNamespace = async (db, namespace: string): Promise<numb
 const getUserIDsComparingTags = async (db, tagIDs: number[]): Promise<number[]> => {
     const rows = await db.all(
         `SELECT DISTINCT c.userID FROM Comparisons c
-         WHERE EXISTS (SELECT 1 FROM Media_Tags mt
+         WHERE EXISTS (SELECT 1 FROM Media_DisplayTags mt
                        WHERE mt.tagID IN (${placeholders(tagIDs)}) AND mt.mediaID IN (c.leftMediaID, c.rightMediaID))`,
         tagIDs
     );
@@ -276,16 +276,21 @@ const replaceRules = async (db, userID: number, rules: TagRule[]): Promise<void>
 
 /*
  * Rewrites the pattern `oldPattern` to `newPattern` for every user, keeping its kind, for a tag or namespace rename or
- * a merge. A user who already has a rule for `newPattern` keeps that one. Returns the users whose rules changed.
+ * a merge. A user who already has a rule for `newPattern` keeps that one. With `keepOld`, the old rule stays as well.
+ * Returns the users whose rules changed.
  */
-const renameRulePattern = async (db, oldPattern: string, newPattern: string): Promise<number[]> => {
+const renameRulePattern = async (
+    db, oldPattern: string, newPattern: string, { keepOld = false }: { keepOld?: boolean } = {},
+): Promise<number[]> => {
     const users = (await db.all('SELECT userID FROM RankTagRules WHERE pattern = ?', [oldPattern])).map(row => row.userID);
     if (users.length > 0) {
         await db.run(
             'INSERT OR IGNORE INTO RankTagRules (userID, pattern, kind) SELECT userID, ?, kind FROM RankTagRules WHERE pattern = ?',
             [newPattern, oldPattern]
         );
-        await db.run('DELETE FROM RankTagRules WHERE pattern = ?', [oldPattern]);
+        if (!keepOld) {
+            await db.run('DELETE FROM RankTagRules WHERE pattern = ?', [oldPattern]);
+        }
     }
     return users;
 }
@@ -297,7 +302,7 @@ const renameRulePattern = async (db, oldPattern: string, newPattern: string): Pr
 const getNamespaceTagCounts = async (db): Promise<{ namespace: string | null, tags: number }[]> => {
     return db.all(
         `SELECT t.namespace AS namespace, COUNT(*) AS tags FROM Tags t
-         WHERE EXISTS (SELECT 1 FROM Media_Tags mt WHERE mt.tagID = t.id)
+         WHERE EXISTS (SELECT 1 FROM Media_DisplayTags mt WHERE mt.tagID = t.id)
          GROUP BY t.namespace ORDER BY t.namespace IS NULL, t.namespace`
     );
 }
@@ -327,7 +332,7 @@ const markStale = async (db, userIDs: number[], modelVersion: number): Promise<v
     }
 }
 
-// Tags and scores
+// Tags and scores. Everything about ranking reads display tags (specs/26-display-tags), so siblings count as one tag.
 
 /*
  * The eligible tags (not excluded for the user) of each of `mediaIDs`, as tag IDs split by kind. Media with no eligible
@@ -339,7 +344,7 @@ const getEligibleTags = async (db, userID: number, mediaIDs: number[]): Promise<
         const rows = await db.all(
             `SELECT mediaID, tagID, kind FROM (
                  SELECT mt.mediaID AS mediaID, mt.tagID AS tagID, ${kindExpr('t')} AS kind
-                 FROM Media_Tags mt JOIN Tags t ON t.id = mt.tagID
+                 FROM Media_DisplayTags mt JOIN Tags t ON t.id = mt.tagID
                  ${kindJoins('t')}
                  WHERE mt.mediaID IN (${placeholders(ids)}))
              WHERE kind <> 'excluded'

@@ -165,12 +165,15 @@ const getMediaForSync = async (db, ids?: number[]): Promise<{ id: number, imageH
     return rows.sort((a, b) => a.id - b.id);
 }
 
-/* Each media item's tag names, sorted. Media with no tags map to []. */
-const getTagNamesByMedia = async (db, mediaIDs: number[]): Promise<Map<number, string[]>> => {
+/*
+ * Each media item's stored tag names, sorted, or its display tag names (specs/26-display-tags) with `display`. Media with
+ * no tags map to [].
+ */
+const getTagNamesByMedia = async (db, mediaIDs: number[], { display = false }: { display?: boolean } = {}): Promise<Map<number, string[]>> => {
     const result = new Map<number, string[]>(mediaIDs.map(id => [id, []]));
     for (const chunk of chunks([...new Set(mediaIDs)])) {
         const rows = await db.all(
-            `SELECT mt.mediaID, t.name FROM Media_Tags mt JOIN Tags t ON t.id = mt.tagID
+            `SELECT mt.mediaID, t.name FROM ${display ? 'Media_DisplayTags' : 'Media_Tags'} mt JOIN Tags t ON t.id = mt.tagID
              WHERE mt.mediaID IN (${chunk.map(() => '?').join(', ')}) ORDER BY t.name`,
             chunk
         );

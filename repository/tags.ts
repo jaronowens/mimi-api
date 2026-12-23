@@ -3,6 +3,10 @@ import { HAS_FILE_SQL } from './media';
 /*
  * Tags and their links to Media rows (specs/09-tags). Names are stored already normalized (see normalizeTag in
  * util/tags.ts). None of these open a transaction: the caller runs writes inside withTransaction.
+ *
+ * Two tables link tags to media (specs/26-display-tags): Media_Tags has the stored tags, which are edited and synced, and
+ * Media_DisplayTags the ones shown and ranked by, after Hydrus's siblings and parents. Counts here take a media item that
+ * has the tag in either, once, which is also what a tag search matches.
  */
 
 type TagRow = { id: number, name: string };
@@ -35,8 +39,8 @@ type TagSuggestionRow = { name: string, count: number };
  * it (HAS_FILE_SQL, the same rule as GET /media). Tags no such item has are left out. Ordered by tier (the name starts
  * with the text, then the subtag of a namespaced tag does, then the rest), then count descending, then name
  * (specs/21-tag-suggestions). The matching tags are picked first, so only their links are counted. instr, not LIKE, so
- * nothing in `text` is a wildcard. Media_Tags and HydrusFiles have one row per link and per media, so COUNT(*) counts
- * each media item once.
+ * nothing in `text` is a wildcard. The UNION keeps one row per link, stored or display, and HydrusFiles has one row per
+ * media, so COUNT(*) counts each media item once.
  */
 const suggestTags = async (
     db, text: string, { namespace, count, hydrusActive }: { namespace?: string | null, count: number, hydrusActive: boolean },
@@ -52,11 +56,15 @@ const suggestTags = async (
                         ELSE 2 END AS tier
             FROM Tags
             WHERE instr(Tags.name, ?) > 0 AND ${filter.sql}
+        ), links AS (
+            SELECT mediaID, tagID FROM Media_Tags WHERE tagID IN (SELECT id FROM matched)
+            UNION
+            SELECT mediaID, tagID FROM Media_DisplayTags WHERE tagID IN (SELECT id FROM matched)
         )
         SELECT matched.name, COUNT(*) AS count
         FROM matched
-        JOIN Media_Tags ON Media_Tags.tagID = matched.id
-        JOIN Media ON Media.id = Media_Tags.mediaID
+        JOIN links ON links.tagID = matched.id
+        JOIN Media ON Media.id = links.mediaID
         LEFT JOIN HydrusFiles hf ON hf.mediaID = Media.id
         WHERE ${HAS_FILE_SQL}
         GROUP BY matched.id
@@ -74,7 +82,8 @@ const getTagsInNamespace = async (db, namespace: string): Promise<NamespacedTagR
 /* Every namespace in use, sorted, with how many tags it has and how many media items (mounted or not) have one of them. */
 const listNamespaces = async (db): Promise<{ namespace: string, tagCount: number, mediaCount: number }[]> => {
     return db.all(`SELECT t.namespace AS namespace, COUNT(DISTINCT t.id) AS tagCount, COUNT(DISTINCT mt.mediaID) AS mediaCount
-        FROM Tags t LEFT JOIN Media_Tags mt ON mt.tagID = t.id
+        FROM Tags t LEFT JOIN (
+            SELECT mediaID, tagID FROM Media_Tags UNION SELECT mediaID, tagID FROM Media_DisplayTags) mt ON mt.tagID = t.id
         WHERE t.namespace IS NOT NULL
         GROUP BY t.namespace ORDER BY t.namespace`);
 }
@@ -105,10 +114,17 @@ const getExistingTagNames = async (db, names: string[]): Promise<Set<string>> =>
     return new Set(rows.map(row => row.name));
 }
 
-/* How many Media rows, mounted or not, are linked to the tag. */
+/* How many Media rows, mounted or not, have the tag, stored or displayed. */
 const countMediaForTag = async (db, tagID: number): Promise<number> => {
-    const { count } = await db.get('SELECT COUNT(*) AS count FROM Media_Tags WHERE tagID = ?', [tagID]);
+    const { count } = await db.get(`SELECT COUNT(*) AS count FROM (
+        SELECT mediaID FROM Media_Tags WHERE tagID = ? UNION SELECT mediaID FROM Media_DisplayTags WHERE tagID = ?)`, [tagID, tagID]);
     return count;
+}
+
+/* Whether some media display the tag but none has it stored: it only comes from Hydrus's siblings or parents. */
+const isImpliedOnly = async (db, tagID: number): Promise<boolean> => {
+    return !!(await db.get(`SELECT 1 WHERE EXISTS (SELECT 1 FROM Media_DisplayTags WHERE tagID = ?)
+        AND NOT EXISTS (SELECT 1 FROM Media_Tags WHERE tagID = ?)`, [tagID, tagID]));
 }
 
 /* Returns the new tag's id. */
@@ -121,19 +137,22 @@ const renameTag = async (db, tagID: number, name: string) => {
     await db.run('UPDATE Tags SET name = ? WHERE id = ?', [name, tagID]);
 }
 
-/* Deletes the tag and every link to it. */
+/* Deletes the tag and every link to it, stored and display. */
 const deleteTag = async (db, tagID: number) => {
     await db.run('DELETE FROM Media_Tags WHERE tagID = ?', [tagID]);
+    await db.run('DELETE FROM Media_DisplayTags WHERE tagID = ?', [tagID]);
     await db.run('DELETE FROM Tags WHERE id = ?', [tagID]);
 }
 
-/* Re-links every Media row from one tag to another. Rows that already had both end up with one link. */
+/* Re-links every Media row from one tag to another, stored and display. Rows that already had both end up with one link. */
 const moveTagLinks = async (db, fromTagID: number, toTagID: number) => {
-    await db.run(
-        'INSERT OR IGNORE INTO Media_Tags (mediaID, tagID) SELECT mediaID, ? FROM Media_Tags WHERE tagID = ?',
-        [toTagID, fromTagID]
-    );
-    await db.run('DELETE FROM Media_Tags WHERE tagID = ?', [fromTagID]);
+    for (const table of ['Media_Tags', 'Media_DisplayTags']) {
+        await db.run(
+            `INSERT OR IGNORE INTO ${table} (mediaID, tagID) SELECT mediaID, ? FROM ${table} WHERE tagID = ?`,
+            [toTagID, fromTagID]
+        );
+        await db.run(`DELETE FROM ${table} WHERE tagID = ?`, [fromTagID]);
+    }
 }
 
 const getTagIDsForMedia = async (db, mediaID: number): Promise<number[]> => {
@@ -147,6 +166,32 @@ const linkTag = async (db, mediaID: number, tagID: number) => {
 
 const unlinkTag = async (db, mediaID: number, tagID: number) => {
     await db.run('DELETE FROM Media_Tags WHERE mediaID = ? AND tagID = ?', [mediaID, tagID]);
+}
+
+const getDisplayTagIDsForMedia = async (db, mediaID: number): Promise<number[]> => {
+    const rows = await db.all('SELECT tagID FROM Media_DisplayTags WHERE mediaID = ?', [mediaID]);
+    return rows.map(row => row.tagID);
+}
+
+/* Returns whether the link was new. */
+const linkDisplayTag = async (db, mediaID: number, tagID: number): Promise<boolean> => {
+    return (await db.run('INSERT OR IGNORE INTO Media_DisplayTags (mediaID, tagID) VALUES (?, ?)', [mediaID, tagID])).changes > 0;
+}
+
+/* Returns whether there was a link. */
+const unlinkDisplayTag = async (db, mediaID: number, tagID: number): Promise<boolean> => {
+    return (await db.run('DELETE FROM Media_DisplayTags WHERE mediaID = ? AND tagID = ?', [mediaID, tagID])).changes > 0;
+}
+
+/* Makes every item's display tags its stored tags again. Returns the media whose display tags changed. */
+const resetDisplayTags = async (db): Promise<number[]> => {
+    const stored = 'SELECT mediaID, tagID FROM Media_Tags';
+    const display = 'SELECT mediaID, tagID FROM Media_DisplayTags';
+    const rows = await db.all(`SELECT mediaID FROM (${display} EXCEPT ${stored})
+        UNION SELECT mediaID FROM (${stored} EXCEPT ${display})`);
+    await db.run('DELETE FROM Media_DisplayTags');
+    await db.run(`INSERT INTO Media_DisplayTags (mediaID, tagID) ${stored}`);
+    return rows.map(row => row.mediaID);
 }
 
 export {
@@ -169,4 +214,9 @@ export {
     getTagIDsForMedia,
     linkTag,
     unlinkTag,
+    isImpliedOnly,
+    getDisplayTagIDsForMedia,
+    linkDisplayTag,
+    unlinkDisplayTag,
+    resetDisplayTags,
 };

@@ -41,6 +41,7 @@ const toNode = (row, hydrusActive: boolean): MediaNode => {
         isVideo: file.isVideo,
         source: file.source,
         tags: JSON.parse(row.tags),
+        displayTags: JSON.parse(row.displayTags),
         imageURL: file.imageURL,
         imageHash: row.imageHash,
         previewURL: file.previewURL,

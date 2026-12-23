@@ -2,7 +2,7 @@ import createError from 'http-errors';
 import { TagDetail, TagRef, TagSuggestion } from '../entity/tag';
 import {
     getTagNames, suggestTags as suggestTagRows, getTagByName, countMediaForTag, insertTag, renameTag, deleteTag, moveTagLinks,
-    getTagIDsForMedia, linkTag, unlinkTag, TagRow,
+    getTagIDsForMedia, linkTag, unlinkTag, isImpliedOnly, getDisplayTagIDsForMedia, linkDisplayTag, unlinkDisplayTag, TagRow,
 } from '../repository/tags';
 import { mediaExists, markTagsEdited } from '../repository/media';
 import { withTransaction } from '../util/transaction';
@@ -24,6 +24,16 @@ const findTag = async (db, name: string): Promise<TagRow> => {
         throw createError(404, `Tag "${name}" not found`);
     }
     return tag;
+}
+
+/*
+ * Throws a 409 for a tag that media display but none has stored (specs/26-display-tags): it comes from Hydrus's siblings
+ * or parents, so the next sync would undo any change made to it here.
+ */
+const refuseImpliedOnly = async (db, tag: TagRow): Promise<void> => {
+    if (await isImpliedOnly(db, tag.id)) {
+        throw createError(409, `Tag "${tag.name}" only comes from Hydrus's tag siblings or parents: change it in Hydrus`);
+    }
 }
 
 /* The id of the tag with this (normalized) name, creating the tag if needed. Call inside a transaction. */
@@ -102,7 +112,7 @@ const createTag = async (db, rawName: unknown): Promise<{ tag: TagRef, created: 
  * Renames a tag. If another tag already has the new name, the two merge: every Media row linked to the old tag
  * is linked to the existing one instead, and the old tag is deleted. Saved searches and rank tag rules that use the
  * old name follow it, and a merge marks the tag ranking of every user it affects for a rebuild.
- * Returns the tag the links end up on.
+ * Returns the tag the links end up on. Throws a 409 for a tag that only Hydrus's siblings or parents give.
  */
 const renameOrMergeTag = async (db, rawName: unknown, rawNewName: unknown): Promise<TagRef> => {
     const name = normalizeTag(rawName);
@@ -112,7 +122,9 @@ const renameOrMergeTag = async (db, rawName: unknown, rawNewName: unknown): Prom
     const newName = normalizeTag(rawNewName);
     assertAllowedTagName(newName);
     return withTransaction(db, async () => {
-        await renameOrMergeInTransaction(db, await findTag(db, name), newName);
+        const tag = await findTag(db, name);
+        await refuseImpliedOnly(db, tag);
+        await renameOrMergeInTransaction(db, tag, newName);
         return tagRef(newName);
     });
 }
@@ -140,11 +152,15 @@ const renameOrMergeInTransaction = async (db, tag: TagRow, newName: string): Pro
     return existing ? 'merged' : 'renamed';
 }
 
-/* Deletes a tag and unlinks every Media row from it. Users whose tag ranking involved it rebuild on next use. */
+/*
+ * Deletes a tag and unlinks every Media row from it. Users whose tag ranking involved it rebuild on next use. Throws a 409
+ * for a tag that only Hydrus's siblings or parents give.
+ */
 const removeTag = async (db, rawName: unknown): Promise<void> => {
     const name = normalizeTag(rawName);
     await withTransaction(db, async () => {
         const tag = await findTag(db, name);
+        await refuseImpliedOnly(db, tag);
         // before the links go: it finds the users whose comparisons involve the tag
         await beforeTagDeleted(db, tag.id);
         await deleteTag(db, tag.id);
@@ -152,8 +168,9 @@ const removeTag = async (db, rawName: unknown): Promise<void> => {
 }
 
 /**
- * Makes `names` the Media row's complete set of tags: missing tags are created, links not in `names` are removed.
- * Names are normalized and de-duplicated. A change sets Media.tagsEditedAt. Throws a 404 if there's no such Media row.
+ * Makes `names` the Media row's complete set of stored tags: missing tags are created, links not in `names` are removed.
+ * The same change is made to its display tags; the next Hydrus sync works out siblings and parents
+ * (specs/26-display-tags). Names are normalized and de-duplicated. A change sets Media.tagsEditedAt. Throws a 404 if there's no such Media row.
  */
 const setMediaTags = async (db, mediaID: number, rawNames: unknown[]): Promise<void> => {
     const names = [...new Set(rawNames.map(normalizeTag))];
@@ -167,38 +184,58 @@ const setMediaTags = async (db, mediaID: number, rawNames: unknown[]): Promise<v
         }
         // an edit to this one item's tags keeps a mirrored row (specs/19-hydrus-mirror). Only here: the sync and the
         // bulk tag routes also change tags, and neither counts
-        if (await setMediaTagsInTransaction(db, mediaID, names)) {
+        const change = await writeStoredTags(db, mediaID, names);
+        await changeDisplayTags(db, mediaID, change);
+        if (change.added.length > 0 || change.removed.length > 0) {
             await markTagsEdited(db, mediaID);
         }
     });
 }
 
 /**
- * setMediaTags' work, inside the caller's transaction (the Hydrus sync's batch). `names` must already be normalized and
- * allowed. If any link changes, users whose tag-ranking comparisons involve this media rebuild before their next read.
- * Returns whether anything changed. Throws a 404 if there's no such Media row.
+ * Makes `names` the Media row's stored tags, inside the caller's transaction. `names` must already be normalized and
+ * allowed. Returns the tag IDs linked and unlinked. Throws a 404 if there's no such Media row.
+ * Writes Media_Tags only: the caller must bring the display tags in line (specs/26-display-tags), as setMediaTags does
+ * for an edit and the Hydrus sync does with setDisplayTagsInTransaction.
  */
-const setMediaTagsInTransaction = async (db, mediaID: number, names: string[]): Promise<boolean> => {
+const writeStoredTags = async (db, mediaID: number, names: string[]): Promise<{ added: number[], removed: number[] }> => {
     if (!(await mediaExists(db, mediaID))) {
         throw createError(404, `Media ${mediaID} not found`);
     }
-    const wanted = new Set<number>();
-    for (const name of new Set(names)) {
-        wanted.add(await findOrCreateTagID(db, name));
-    }
+    const wanted = await tagIDsFor(db, names);
     const current = new Set(await getTagIDsForMedia(db, mediaID));
-    let changed = false;
-    for (const tagID of current) {
-        if (!wanted.has(tagID)) {
-            await unlinkTag(db, mediaID, tagID);
-            changed = true;
-        }
+    const added = [...wanted].filter(tagID => !current.has(tagID));
+    const removed = [...current].filter(tagID => !wanted.has(tagID));
+    for (const tagID of removed) {
+        await unlinkTag(db, mediaID, tagID);
     }
-    for (const tagID of wanted) {
-        if (!current.has(tagID)) {
-            await linkTag(db, mediaID, tagID);
-            changed = true;
-        }
+    for (const tagID of added) {
+        await linkTag(db, mediaID, tagID);
+    }
+    return { added, removed };
+}
+
+/**
+ * Makes `names` (normalized) the Media row's complete display tags, inside the caller's transaction. If any link changes,
+ * users whose tag-ranking comparisons involve this media rebuild before their next read. Returns whether any did.
+ */
+const setDisplayTagsInTransaction = async (db, mediaID: number, names: string[]): Promise<boolean> => {
+    const wanted = await tagIDsFor(db, names);
+    const current = new Set(await getDisplayTagIDsForMedia(db, mediaID));
+    return changeDisplayTags(db, mediaID, {
+        added: [...wanted].filter(tagID => !current.has(tagID)),
+        removed: [...current].filter(tagID => !wanted.has(tagID)),
+    });
+}
+
+/* Adds and removes display links, and marks the rankings they affect stale. Returns whether any link changed. */
+const changeDisplayTags = async (db, mediaID: number, { added, removed }: { added: number[], removed: number[] }): Promise<boolean> => {
+    let changed = false;
+    for (const tagID of removed) {
+        changed = await unlinkDisplayTag(db, mediaID, tagID) || changed;
+    }
+    for (const tagID of added) {
+        changed = await linkDisplayTag(db, mediaID, tagID) || changed;
     }
     if (changed) {
         await onMediaTagsChanged(db, [mediaID]);
@@ -206,4 +243,13 @@ const setMediaTagsInTransaction = async (db, mediaID: number, names: string[]): 
     return changed;
 }
 
-export { tagURL, listTags, suggestTags, getTagDetail, createTag, renameOrMergeTag, renameOrMergeInTransaction, removeTag, setMediaTags, setMediaTagsInTransaction };
+/* The IDs of the tags with these (normalized) names, creating the missing ones. */
+const tagIDsFor = async (db, names: string[]): Promise<Set<number>> => {
+    const ids = new Set<number>();
+    for (const name of new Set(names)) {
+        ids.add(await findOrCreateTagID(db, name));
+    }
+    return ids;
+}
+
+export { tagURL, listTags, suggestTags, getTagDetail, createTag, renameOrMergeTag, renameOrMergeInTransaction, removeTag, setMediaTags, writeStoredTags, setDisplayTagsInTransaction };

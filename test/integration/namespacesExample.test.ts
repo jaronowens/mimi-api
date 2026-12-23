@@ -47,7 +47,7 @@ describe('worked example: tidying creators (specs/20-tag-namespaces)', () => {
     });
 
     it('3. PUT /namespaces/artist renames one tag and merges six', async () => {
-        await request(app).put('/api/namespaces/artist').send({ name: 'creator' }).expect(200, { namespace: 'creator', renamed: 1, merged: 6 });
+        await request(app).put('/api/namespaces/artist').send({ name: 'creator' }).expect(200, { namespace: 'creator', renamed: 1, merged: 6, skipped: 0 });
         await request(app).get('/api/tags?namespace=artist').expect(200, []);
         const creators = (await request(app).get('/api/tags?namespace=creator').expect(200)).body;
         assert.deepEqual(creators, [...DUPLICATED, 'other', 'owler'].map(name => `creator:${name}`).sort());
@@ -56,8 +56,8 @@ describe('worked example: tidying creators (specs/20-tag-namespaces)', () => {
     });
 
     it('4. the typo namespaces and the stray tag fold into character', async () => {
-        await request(app).put('/api/namespaces/chacter').send({ name: 'character' }).expect(200, { namespace: 'character', renamed: 0, merged: 1 });
-        await request(app).put('/api/namespaces/chracter').send({ name: 'character' }).expect(200, { namespace: 'character', renamed: 1, merged: 0 });
+        await request(app).put('/api/namespaces/chacter').send({ name: 'character' }).expect(200, { namespace: 'character', renamed: 0, merged: 1, skipped: 0 });
+        await request(app).put('/api/namespaces/chracter').send({ name: 'character' }).expect(200, { namespace: 'character', renamed: 1, merged: 0, skipped: 0 });
         await request(app).put(`/api/tags/${encodeURIComponent('2b (nier:automata) (cosplay)')}`)
             .send({ name: 'character:2b (nier:automata)' }).expect(200);
         const { body } = await request(app).get('/api/namespaces').expect(200);

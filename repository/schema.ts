@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 /* Schema version, stored in PRAGMA user_version. Bump it and add an entry to `migrations` to change the schema. */
-const CURRENT_VERSION: number = 7;
+const CURRENT_VERSION: number = 8;
 
 /*
  * Stored in PRAGMA application_id by migration 1. Databases from before the schema reset (specs/cleanup) don't have it,
@@ -293,6 +293,17 @@ const migrations: Record<number, (db) => Promise<void>> = {
         await db.run(`INSERT INTO RankTagRules (userID, pattern, kind)
             SELECT userID, pattern, 'excluded' FROM RankExclusions WHERE NOT (${inexpressible})`);
         await db.run('DROP TABLE RankExclusions');
+    },
+    8: async (db) => {
+        // Display tags (specs/26-display-tags): what each media item shows and is ranked by, after Hydrus's siblings and
+        // parents. Media_Tags stays the stored tags, which are edited and synced. This holds each item's complete set, is
+        // derived (each sync refills it from Hydrus), and is never sent to Hydrus. Without Hydrus the two always match.
+        await db.run(`CREATE TABLE Media_DisplayTags (
+            mediaID INTEGER NOT NULL REFERENCES Media(id),
+            tagID INTEGER NOT NULL REFERENCES Tags(id),
+            PRIMARY KEY (mediaID, tagID))`);
+        await db.run('CREATE INDEX idx_media_displaytags_tagID ON Media_DisplayTags(tagID)');
+        await db.run('INSERT INTO Media_DisplayTags (mediaID, tagID) SELECT mediaID, tagID FROM Media_Tags');
     },
 };
 

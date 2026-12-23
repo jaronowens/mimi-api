@@ -128,10 +128,17 @@ const tagFixtures = async (app) => {
     }
 }
 
-/* Links a Media row to a tag directly in the database, creating the tag if needed. For tests that build rows by hand. */
+/* Links a Media row to a tag directly in the database, stored and display, creating the tag if needed. For tests that build rows by hand. */
 const insertTagLink = async (db, mediaID: number, name: string) => {
     await db.run('INSERT OR IGNORE INTO Tags (name) VALUES (?)', [name]);
     await db.run('INSERT INTO Media_Tags (mediaID, tagID) SELECT ?, id FROM Tags WHERE name = ?', [mediaID, name]);
+    await insertDisplayLink(db, mediaID, name);
+}
+
+/* Gives a Media row a display tag only, as a Hydrus sibling or parent would (specs/26-display-tags). */
+const insertDisplayLink = async (db, mediaID: number, name: string) => {
+    await db.run('INSERT OR IGNORE INTO Tags (name) VALUES (?)', [name]);
+    await db.run('INSERT OR IGNORE INTO Media_DisplayTags (mediaID, tagID) SELECT ?, id FROM Tags WHERE name = ?', [mediaID, name]);
 }
 
 /* Inserts `count` Media rows straight into the database (no files) and returns their IDs. For unit tests of the services. */
@@ -290,5 +297,5 @@ export {
     syncHydrus,
     insertMountedTestMedia, TEST_ORIGIN, TEST_BASE,
     FIXTURES_PATH, fixtureDirectories, createTestDb, createTestApp, testThumbnailDir, deferred, tagsQuery, tagFixtures,
-    insertTagLink, insertTestMedia, insertLoanedTestMedia, insertTestUser, DEFAULT_TEST_PIN, createFixtureUsers, loginAs, bearer, createMultiUserApp, createFixtureCollections,
+    insertTagLink, insertDisplayLink, insertTestMedia, insertLoanedTestMedia, insertTestUser, DEFAULT_TEST_PIN, createFixtureUsers, loginAs, bearer, createMultiUserApp, createFixtureCollections,
 };

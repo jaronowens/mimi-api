@@ -229,6 +229,19 @@ A tag that already has such a name (from before these rules) can still be read, 
 
 `GET /tags?namespace=creator` lists only the `creator:` tags. `?namespace=` (empty) lists the tags with no namespace.
 
+##### Stored and display tags
+
+Every media item has two sets of tags ([specs/26-display-tags](specs/26-display-tags/spec.md)):
+
+- **`tags`** are its **stored** tags: what you edit, and what syncs with Hydrus.
+- **`displayTags`** are what to **show**. They're the stored tags after Hydrus's siblings (one tag shown in place of another) and parents (one tag implying another), as of the item's last sync. Without Hydrus the two are the same.
+
+**Show `displayTags`, and edit `tags`.** `PUT /media/:id` replaces the stored tags, so never send it `displayTags`: every implied tag would become a stored one, and the next sync would push them all to Hydrus.
+
+- An edit changes both sets at once. Siblings and parents of the changed tags are only worked out at the next sync; `POST /hydrus/sync` with `{ "media": [<id>] }` does it for one item.
+- Tag searches, suggestions and counts match a tag in either set, so an item is found by its stored name and its shown one. Ranking uses `displayTags` only.
+- A tag that some items display but none has stored can't be renamed or deleted here: `PUT` and `DELETE /tags/:tagName` answer `409`. Change the sibling or parent in Hydrus instead.
+
 ##### Tag suggestions
 
 `GET /tags?search=<text>&count=<n>` is for autocomplete. Instead of every name, it answers up to `count` tags (10 by default, at most 100) whose name contains the text, each with how many media items it would find (see [specs/21-tag-suggestions](specs/21-tag-suggestions/spec.md)):
@@ -252,9 +265,9 @@ A tag's namespace is the text before its first colon, as in Hydrus: `series:nier
 | Route | Body | Success | Errors |
 | --- | --- | --- | --- |
 | `GET /namespaces` | | `200` array of `{ namespace, tagCount, mediaCount }`, sorted by namespace | `401` |
-| `PUT /namespaces/:namespace` | `{ "name": "<new namespace>" }` | `200 { namespace, renamed, merged }` | `400` bad or unchanged name, `401`, `404` no tag has the namespace |
+| `PUT /namespaces/:namespace` | `{ "name": "<new namespace>" }` | `200 { namespace, renamed, merged, skipped }` | `400` bad or unchanged name, `401`, `404` no tag has the namespace, `409` every tag in it comes only from Hydrus's siblings or parents |
 
-`mediaCount` counts media items, mounted or not, with at least one tag in the namespace. Renaming a namespace renames each `old:sub` tag to `new:sub` in one transaction, the same way `PUT /tags/:tagName` does: a tag whose new name already exists merges into it, and saved searches and rank data follow. `old:*` terms in saved searches and the `old:` rank tag rule follow too. A new namespace can't be empty, contain `:` or `*`, or start with `-`.
+`mediaCount` counts media items, mounted or not, with at least one tag in the namespace. Renaming a namespace renames each `old:sub` tag to `new:sub` in one transaction, the same way `PUT /tags/:tagName` does: a tag whose new name already exists merges into it, and saved searches and rank data follow. `old:*` terms in saved searches and the `old:` rank tag rule follow too. Tags that come only from Hydrus's siblings or parents are left alone and counted in `skipped`; if there are any, the `old:` rule is kept as well as copied, so they keep their kind. A new namespace can't be empty, contain `:` or `*`, or start with `-`.
 
 With a Hydrus connection, each renamed tag reaches Hydrus at the item's next sync: the old tag is deleted from every service that has it, and the new one is added to the push service. Renaming a big namespace can mean hundreds of Hydrus edits, so preview it with a dry run (`POST /hydrus/sync` with `{ "dryRun": true }`) first.
 
@@ -495,7 +508,7 @@ Tag ranking learns which tags a user likes from which of two images they prefer.
 - **Tag kinds** ([specs/25-tag-kinds](specs/25-tag-kinds/spec.md)): every tag is **content** (what's in the picture: `cake`, `vibe:glamorous`), **identity** (who or what it is: `character:cait`, `creator:owler`) or **excluded** (no part in ranking). Each kind is its own model: a comparison updates the content tags of both images, then, separately, their identity tags, so a character is only ever weighed against characters and creators, never against a kind of scene. If either image has no tags of a kind left, that kind's model doesn't change.
 - **Kind rules:** a tag's kind is the first of: the user's rule naming the tag exactly, the user's rule for its namespace (`series:`), Mimi's default for its namespace, then content. The defaults are `character`, `person`, `creator`, `artist`, `series` and `copyright` as identity, and `meta` and `page` as excluded. A namespace is the text before a tag's first colon, so `series:nier:automata` is in `series`.
 - **Rank score:** the mean affinity of a media item's content tags, plus 0.25 × the mean affinity of its identity tags. Tags with no affinity yet count as 0, and a kind the item has no tags of adds 0. `null` when none of its non-excluded tags has an affinity.
-- **Comparisons** are the source of truth: affinities are rebuilt from them whenever a tag is merged or deleted, a rename changes a tag's kind, the user's rules change, or a comparison is undone. Tags on both images cancel out and don't change.
+- **Comparisons** are the source of truth: affinities are rebuilt from them whenever a compared item's display tags change, a tag is merged or deleted, a rename changes a tag's kind, the user's rules change, or a comparison is undone. Tags on both images cancel out and don't change.
 - No `/rank` route changes `views`, `chances` or `picks`. The comparison app sends those through `PATCH /user/media`: one view and one chance for each image shown, and one pick for the winner.
 
 | Endpoint | Body | Success | Errors |
@@ -546,7 +559,7 @@ Links Mimi to a [Hydrus](https://hydrusnetwork.github.io/hydrus/) client through
 - **Linking is by hash.** A Media row is linked when Hydrus has a file with the same sha256 in a local file domain (not only in the trash). Media Hydrus doesn't have is never sent to it.
 - **The linked user.** One Mimi user's `rating` and `reaction` sync with Hydrus. Tags are shared by every user, so they always sync. The linked user is the only one who can change the connection, list services, sync, or move and trash files in Hydrus; anyone logged in can read `GET /hydrus`, search Hydrus and buy files.
 - **The record.** Mimi keeps what Hydrus looked like for each linked item at the last sync. Each sync compares Mimi now, Hydrus now and the record, and copies whatever changed on one side to the other. When both sides changed a rating, **Mimi wins**. The first sync of an item merges both sides and removes nothing.
-- **Tags** sync in Hydrus's stored form (no siblings or parents). Tags added in Mimi go to `pushTagService`. A tag removed in Mimi is deleted from every synced Hydrus service that has it.
+- **Tags** sync in Hydrus's stored form. Siblings and parents only reach `displayTags` (see [Stored and display tags](#stored-and-display-tags)), which are never sent to Hydrus. Removing the connection sets every item's `displayTags` back to its `tags`. Tags added in Mimi go to `pushTagService`. A tag removed in Mimi is deleted from every synced Hydrus service that has it.
 - **Syncs only run when asked**, in the background, one at a time. A dry run reports what a real sync would change and changes nothing.
 
 **Setting up:**
@@ -575,7 +588,7 @@ Links Mimi to a [Hydrus](https://hydrusnetwork.github.io/hydrus/) client through
 - `GET /hydrus` and `PUT /hydrus` answer with the settings, `hasAccessKey: true` in place of the key, `state` (`connected`, `unreachable` or `unauthorized`), `hydrusVersion`, `apiVersion` and `missingPermissions`.
 - `ratingService` must be a numerical service with 0 to 5 stars that allows zero; `reactionService` a like/dislike service. Either can be `null` to not sync it. Removing a service from `tagServices` forgets its part of the record, so adding it back later starts with a first sync for it.
 - `media` in `POST /hydrus/sync` limits the sync to those media IDs.
-- The report is `{ dryRun, state, startedAt, finishedAt, error?, totals, items, skippedTags, displayOnlyTags }`. `items` lists only media with a change, a conflict or a skip. `skippedTags` are Hydrus tags Mimi can't hold (such as ones starting with `-`, or the other names a new tag can't have, see [`/tags`](#tags)). `displayOnlyTags` counts tags Hydrus shows only through parents, which this version doesn't sync. Only the last report is kept, until the server restarts.
+- The report is `{ dryRun, state, startedAt, finishedAt, error?, totals, items, skippedTags, displayOnlyTags }`. `items` lists only media with a change, a conflict or a skip. `skippedTags` are Hydrus tags Mimi can't hold (such as ones starting with `-`, or the other names a new tag can't have, see [`/tags`](#tags)). `displayOnlyTags` counts tags Hydrus shows only through siblings and parents. `totals.displayTagsChanged` counts items whose `displayTags` changed (an estimate in a dry run); they aren't listed in `items` for that alone. Only the last report is kept, until the server restarts.
 - `GET /media/:id` includes `hydrus: { syncedAt }` for a linked item, or `null`.
 - `mirrorDomains` is the local file domains whose files get loaned items (see [Mirroring](#mirroring)): an array of service keys, `null` (the default) for every local file domain, or `[]` for none. A sync fails with "update the connection" if one of them is gone from Hydrus.
 - The report's `totals` include `created` (loaned items made for new files) and `pruned` (items removed, see below). A dry run counts both.

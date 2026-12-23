@@ -1,6 +1,6 @@
 /* Response types for the /tags routes. */
 
-/* GET /tags/:tagName: a tag and how many media items (mounted or not) have it. */
+/* GET /tags/:tagName: a tag and how many media items (mounted or not) have it, stored or displayed. */
 export interface TagDetail {
     name: string;
     count: number;
@@ -20,11 +20,13 @@ export interface NamespaceSummary {
     mediaCount: number;
 }
 
-/* PUT /namespaces/:namespace: the new namespace, how many tags were renamed, and how many merged into existing tags. */
+/* PUT /namespaces/:namespace: the new namespace, how many tags were renamed, how many merged into existing tags, and how
+ * many were left alone because they only come from Hydrus's siblings or parents (specs/26-display-tags). */
 export interface NamespaceRename {
     namespace: string;
     renamed: number;
     merged: number;
+    skipped: number;
 }
 
 /* GET /tags?search= (specs/21-tag-suggestions): one suggested tag, and how many media items with a file (what GET /media

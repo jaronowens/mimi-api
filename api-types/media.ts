@@ -27,7 +27,8 @@ export interface MediaNode {
     extension: string | null;
     isVideo: boolean | null;
     source: string | null;
-    tags: string[]; // sorted by name, [] if it has none
+    tags: string[]; // the stored tags: what PUT /media/:id sets. Sorted by name, [] if it has none
+    displayTags: string[]; // the tags to show: `tags` after Hydrus's siblings and parents (specs/26-display-tags). Never send these to PUT /media/:id
     imageURL: string | null;
     imageHash: string;
     previewURL: string | null; // a thumbnail for jpg/jpeg/png/webp, otherwise the same as imageURL
