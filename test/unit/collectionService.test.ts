@@ -97,10 +97,6 @@ describe('selectThumbnails', () => {
     /* Unmounted: no URLs at all. */
     const unmounted = (id: number) => ({ id, imageURL: null, previewURL: null });
     const url = (id: number) => `${THUMB}/${id}.webp`;
-    /* A random() that always picks the first remaining item. */
-    const first = () => 0;
-    /* A random() that always picks the last remaining item. */
-    const last = () => 0.999999;
 
     it('returns [] with no cover and no media', () => {
         assert.deepEqual(selectThumbnails(null, []), []);
@@ -108,8 +104,7 @@ describe('selectThumbnails', () => {
 
     it('puts the cover first', () => {
         const media = [node(1), node(2), node(3), node(4)];
-        assert.equal(selectThumbnails(node(3), media, first)[0], url(3));
-        assert.equal(selectThumbnails(node(3), media, last)[0], url(3));
+        assert.equal(selectThumbnails(node(3), media)[0], url(3));
     });
 
     it('returns at most 3', () => {
@@ -119,51 +114,37 @@ describe('selectThumbnails', () => {
     });
 
     it('returns fewer when fewer have a thumbnail', () => {
-        assert.deepEqual(selectThumbnails(null, [node(1), node(2)], first), [url(1), url(2)]);
-        assert.deepEqual(selectThumbnails(node(1), [node(1)], first), [url(1)]);
+        assert.deepEqual(selectThumbnails(null, [node(1), node(2)]), [url(1), url(2)]);
+        assert.deepEqual(selectThumbnails(node(1), [node(1)]), [url(1)]);
     });
 
-    it('never repeats a URL, for any random sequence', () => {
-        const media = [1, 2, 3, 4, 5, 6, 7].map(node);
-        for (let seed = 0; seed < 50; seed++) {
-            let state = seed + 1;
-            const random = () => { state = (state * 16807) % 2147483647; return (state - 1) / 2147483646; };
-            const urls = selectThumbnails(node(4), media, random);
-            assert.equal(new Set(urls).size, urls.length);
-            assert.equal(urls[0], url(4));
-        }
+    it('gives the cover, then the first items in order, wherever the cover is', () => {
+        const media = [1, 2, 3, 4, 5].map(node);
+        assert.deepEqual(selectThumbnails(null, media), [url(1), url(2), url(3)]);
+        assert.deepEqual(selectThumbnails(node(4), media), [url(4), url(1), url(2)]);
+        assert.deepEqual(selectThumbnails(node(2), media), [url(2), url(1), url(3)]);
     });
 
     it('skips GIFs, videos and unmounted media', () => {
         const media = [noThumb(1), unmounted(2), node(3), noThumb(4), node(5)];
-        assert.deepEqual(selectThumbnails(null, media, first), [url(3), url(5)]);
+        assert.deepEqual(selectThumbnails(null, media), [url(3), url(5)]);
     });
 
     it('leaves the cover out of the pool, so it appears once', () => {
         const media = [node(1), node(2), node(3)];
-        assert.deepEqual(selectThumbnails(node(1), media, first), [url(1), url(2), url(3)]);
+        assert.deepEqual(selectThumbnails(node(1), media), [url(1), url(2), url(3)]);
     });
 
     it('skips a cover that has no thumbnail, and fills from the pool', () => {
         const media = [noThumb(1), node(2), node(3), node(4)];
-        assert.deepEqual(selectThumbnails(noThumb(1), media, first), [url(2), url(3), url(4)]);
-        assert.deepEqual(selectThumbnails(unmounted(1), [unmounted(1), node(2)], first), [url(2)]);
-    });
-
-    it('is deterministic with an injected random, and the draw follows it', () => {
-        const media = [1, 2, 3, 4, 5].map(node);
-        assert.deepEqual(selectThumbnails(null, media, first), [url(1), url(2), url(3)]);
-        assert.deepEqual(selectThumbnails(null, media, first), selectThumbnails(null, media, first));
-        const fromEnd = selectThumbnails(null, media, last);
-        assert.equal(fromEnd[0], url(5));
-        assert.deepEqual(fromEnd, selectThumbnails(null, media, last));
-        assert.notDeepEqual(fromEnd, selectThumbnails(null, media, first));
+        assert.deepEqual(selectThumbnails(noThumb(1), media), [url(2), url(3), url(4)]);
+        assert.deepEqual(selectThumbnails(unmounted(1), [unmounted(1), node(2)]), [url(2)]);
     });
 
     it('doesn\'t change the media it is given', () => {
         const media = [1, 2, 3, 4].map(node);
         const copy = media.map(item => ({ ...item }));
-        selectThumbnails(null, media, last);
+        selectThumbnails(null, media);
         assert.deepEqual(media, copy);
     });
 });

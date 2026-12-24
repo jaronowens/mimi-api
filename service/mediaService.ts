@@ -23,6 +23,8 @@ import { getAppMediaDataForApps } from "../repository/apps";
 import { isBlacklisted } from "../repository/deletedMedia";
 import { CurrentUser } from "../entity/user";
 import { ensureFresh } from "./rankService";
+import { findCollection } from "./collectionAccess";
+import { MediaSearch } from "../entity/mediaSearch";
 import { getRankScores } from "../repository/rank";
 
 /*
@@ -77,21 +79,36 @@ const attachApps = async (db, user: CurrentUser, nodes: { id: number, apps?: Rec
 type Page<T> = MediaPage<T>;
 
 /**
+ * What has to happen before a parsed search can run, shared by GET /media and adding a search to a collection so they
+ * match the same media. Throws a 404 if the search is limited to a collection the caller can't see, and rebuilds the
+ * caller's tag affinities if the search needs rank scores and they're stale. Returns whether loaned files count: while
+ * Hydrus is online, or whenever a connection is saved for a search within a collection, so a collection doesn't shrink
+ * while Hydrus is closed (specs/22-hydrus-availability, specs/27-collection-membership).
+ * Never call it inside withTransaction: the rebuild opens a transaction of its own, which would wait forever.
+ */
+const prepareSearch = async (db, user: CurrentUser, search: MediaSearch, withRank: boolean = false): Promise<{ hydrusActive: boolean }> => {
+    if (search.collection !== undefined) {
+        await findCollection(db, user, search.collection, false);
+    }
+    if (withRank || search.sort === 'rank') {
+        await ensureFresh(db, user);
+    }
+    return { hydrusActive: search.collection === undefined ? await isHydrusOnline(db) : await hasHydrusConnection(db) };
+}
+
+/**
  * GET /media: the media with a file (local, or loaned from Hydrus while a connection exists; specs/19-hydrus-mirror)
  * matching the query parameters in `rawQuery` (see parseMediaSearch), in the order of `sort` (id by default), as one page:
  * `count` items (100 by default) from `offset`, with `total` counting every match. `include=user` adds the caller's
  * rating, reaction, views, chances and picks to each node, `include=rank` their rank score, and `apps=` their app data.
  * `sort=rank` and `include=rank` first rebuild the caller's tag affinities if they're stale. Throws a 400 for a malformed
- * query, and a 404 for a hash that no Media row with a file has. A hash that exists but is ruled out by another filter
- * gives no items. Never calls Hydrus.
+ * query, and a 404 for a collection the caller can't see or a hash that no Media row with a file has. A hash that exists but
+ * is ruled out by another filter gives no items. Never calls Hydrus.
  */
 const searchMediaNodes = async (db, user: CurrentUser, rawQuery: Record<string, unknown>): Promise<Page<MediaNode>> => {
     const { search, includes, offset } = parseMediaSearch(rawQuery, { allowIncludes: true });
     search.count ??= DEFAULT_COUNT;
-    if (includes.rank || search.sort === 'rank') {
-        await ensureFresh(db, user);
-    }
-    const hydrusActive = await isHydrusOnline(db);
+    const { hydrusActive } = await prepareSearch(db, user, search, includes.rank);
     const options = { userID: user.id, withUserColumns: includes.user, withRank: includes.rank, hydrusActive, offset };
     const rows = await getMedia(db, search, options);
     const total = rows.length < search.count && (rows.length > 0 || offset === 0)
@@ -373,4 +390,5 @@ const updateMediaTags = async (db, id: number, rawTags: unknown): Promise<MediaD
     return detail;
 }
 
-export { AddLocalFileResult, Page, searchMediaNodes, getMediaNodesByIds, getNodesWithIncludes, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags };
+export { AddLocalFileResult, Page, prepareSearch,
+    searchMediaNodes, getMediaNodesByIds, getNodesWithIncludes, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags };

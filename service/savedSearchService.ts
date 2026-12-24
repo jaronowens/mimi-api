@@ -15,7 +15,7 @@ import {
 } from '../repository/savedSearches';
 import { getExistingTagNames, getExistingNamespaces, getExistingSubtags } from '../repository/tags';
 import { parseBody } from '../util/body';
-import { parseMediaSearch, parseTagQuery, termString, savedQueryToRaw, storedQueryToRaw, serializeMediaSearch } from '../util/queryParams';
+import { parseMediaSearch, parseTagQuery, termString, queryObjectToRaw, storedQueryToRaw, serializeMediaSearch } from '../util/queryParams';
 import { withTransaction } from '../util/transaction';
 import { parseName, parseDescription, parseID } from './collectionService';
 import { searchMediaNodes, Page } from './mediaService';
@@ -26,22 +26,10 @@ const FIELDS = ['name', 'description', 'query'];
 /**
  * Validates a saved query and returns its normalized form (what's stored). It must be a JSON object whose keys are
  * GET /media filters or `sort`: `tags` an array, every other value a string. Then it goes through parseMediaSearch (which
- * refuses `include` and `apps` here) and back out through serializeMediaSearch. Throws a 400.
+ * refuses `include`, `apps` and `collection` here) and back out through serializeMediaSearch. Throws a 400.
  */
 const parseQuery = (raw: unknown): SavedQuery => {
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-        throw createError(400, 'query must be a JSON object');
-    }
-    for (const [key, value] of Object.entries(raw)) {
-        if (key === 'tags') {
-            if (!Array.isArray(value)) {
-                throw createError(400, 'query.tags must be a JSON array');
-            }
-        } else if (typeof value !== 'string') {
-            throw createError(400, `query.${key} must be a string`);
-        }
-    }
-    const { search } = parseMediaSearch(savedQueryToRaw(raw as SavedQuery), { allowIncludes: false });
+    const { search } = parseMediaSearch(queryObjectToRaw(raw), { allowIncludes: false, allowCollection: false });
     return serializeMediaSearch(search);
 }
 

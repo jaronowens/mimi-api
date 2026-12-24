@@ -1,20 +1,27 @@
 /*
  * Collections (specs/12-collections; decisions are in specs/12-collections/implementation.md).
+ * Adding, removing and moving single items is specs/27-collection-membership.
  * Every function takes the caller, which the authenticate middleware puts on res.locals.user.
  */
 import createError from 'http-errors';
-import { CollectionBase, CollectionDetail, CollectionSummary } from '../entity/collection';
+import {
+    AddCollectionMediaResponse, CollectionBase, CollectionDetail, CollectionSummary, RemoveCollectionMediaResponse,
+} from '../entity/collection';
 import { MediaNode } from '../entity/mediaNode';
+import { MediaSearch } from '../entity/mediaSearch';
 import { CurrentUser } from '../entity/user';
 import {
     CollectionRow, getCollectionByID, getCollectionsForUser, insertCollection, updateCollectionRow, deleteCollectionRow,
     getMediaIDsForCollection, getMediaLinksForCollections, replaceCollectionMedia, deleteCollectionMedia,
     getExistingMediaIDs, getNextCollectionPosition, getCollectionNames, getCollectionIDsForUser, setCollectionPositions,
+    appendCollectionMedia, removeCollectionMedia, moveCollectionMedia,
 } from '../repository/collections';
-import { getMediaPreviewRowsByIds } from '../repository/media';
-import { parseBody } from '../util/body';
+import { getMediaIDs, getMediaPreviewRowsByIds } from '../repository/media';
+import { parseBody, parseMediaIDList } from '../util/body';
+import { parseMediaSearch, queryObjectToRaw } from '../util/queryParams';
 import { withTransaction } from '../util/transaction';
-import { getMediaNodesByIds } from './mediaService';
+import { getMediaNodesByIds, prepareSearch } from './mediaService';
+import { findCollection } from './collectionAccess';
 import { resolveFile, hasHydrusConnection } from './fileSource';
 
 const NAME_MAX_LENGTH = 128;
@@ -136,21 +143,28 @@ const parseIsPublic = (raw: unknown): boolean => {
     return raw;
 }
 
-/* ?thumbnails=true|false. Anything else, including other parameters, is a 400, like /media's query parsing. */
-const parseThumbnailsQuery = (query: unknown): boolean => {
+/* A query parameter that must be one of `values`, or undefined when it's left out. Anything else is a 400. */
+const parseChoice = (raw: unknown, name: string, values: string[]): string | undefined => {
+    if (raw !== undefined && (typeof raw !== 'string' || !values.includes(raw))) {
+        throw createError(400, `${name} must be ${values.join(' or ')}`);
+    }
+    return raw as string | undefined;
+}
+
+const parseThumbnails = (params: Record<string, unknown>): boolean => parseChoice(params.thumbnails, 'thumbnails', ['true', 'false']) === 'true';
+
+/* ?media=ids: answer with the media's IDs in place of their nodes. */
+const parseMediaAsIDs = (params: Record<string, unknown>): boolean => parseChoice(params.media, 'media', ['ids']) === 'ids';
+
+/* The query as an object. Throws a 400 for a parameter that isn't in `allowed`, like /media's query parsing. */
+const parseQueryParams = (query: unknown, allowed: string[]): Record<string, unknown> => {
     const params = (query ?? {}) as Record<string, unknown>;
     for (const key of Object.keys(params)) {
-        if (key !== 'thumbnails') {
-            throw createError(400, `Unknown parameter: ${key}. Allowed: thumbnails`);
+        if (!allowed.includes(key)) {
+            throw createError(400, `Unknown parameter: ${key}. Allowed: ${allowed.join(', ')}`);
         }
     }
-    if (params.thumbnails === undefined) {
-        return false;
-    }
-    if (params.thumbnails !== 'true' && params.thumbnails !== 'false') {
-        throw createError(400, 'thumbnails must be true or false');
-    }
-    return params.thumbnails === 'true';
+    return params;
 }
 
 /* "Collection <x>" for the lowest x >= 1 that isn't already a name, ignoring case. */
@@ -167,38 +181,17 @@ const pickDefaultName = (existingNames: string[]): string => {
 const hasThumbnail = (node: ThumbnailSource): node is ThumbnailSource & { previewURL: string } => node.previewURL !== null && node.previewURL !== node.imageURL;
 
 /**
- * Up to three thumbnail URLs. The cover comes first if it has a real thumbnail; the rest are drawn at random, without
- * repeats, from the other media that have one. `random` returns [0, 1) and is injectable so tests can fix the draw.
+ * Up to three thumbnail URLs: the cover's first if it has a real thumbnail, then those of the first items in `media` (which
+ * is in collection order) that have one. So a collection's card stays the same until the collection changes.
  */
-const selectThumbnails = (cover: ThumbnailSource | null, media: ThumbnailSource[], random: () => number = Math.random): string[] => {
-    const urls: string[] = [];
-    if (cover && hasThumbnail(cover)) {
-        urls.push(cover.previewURL);
-    }
-    const pool = media.filter(hasThumbnail).filter(node => node.id !== cover?.id);
-    // partial Fisher-Yates: each pick swaps a random remaining item to the front, so nothing repeats
-    for (let i = 0; i < pool.length && urls.length < MAX_THUMBNAILS; i++) {
-        const j = Math.min(pool.length - 1, i + Math.floor(random() * (pool.length - i)));
-        [pool[i], pool[j]] = [pool[j], pool[i]];
-        urls.push(pool[i].previewURL);
-    }
-    return urls;
-}
+const selectThumbnails = (cover: ThumbnailSource | null, media: ThumbnailSource[]): string[] =>
+    [...(cover ? [cover] : []), ...media.filter(node => node.id !== cover?.id)]
+        .filter(hasThumbnail)
+        .slice(0, MAX_THUMBNAILS)
+        .map(node => node.previewURL);
 
-/**
- * The collection if the caller may see it, else a 404 (a private collection of someone else's is never confirmed to
- * exist). With `forWrite`, someone else's public collection is a 403 instead: they can already see it.
- */
-const findCollection = async (db, user: CurrentUser, id: number, forWrite: boolean): Promise<CollectionRow> => {
-    const row = await getCollectionByID(db, id);
-    if (!row || (row.userID !== user.id && !row.isPublic)) {
-        throw createError(404, `Collection ${id} not found`);
-    }
-    if (forWrite && row.userID !== user.id) {
-        throw createError(403, `Collection ${id} belongs to another user`);
-    }
-    return row;
-}
+/* The `updatedAt` for a change to `row`. It always moves forward, so two edits in the same millisecond still change it. */
+const nextUpdatedAt = (row: CollectionRow): number => Math.max(Date.now(), row.updatedAt + 1);
 
 /* Throws a 400 listing up to 20 of the IDs that name no Media row. Mounted or not, any Media row will do. */
 const assertMediaExist = async (db, mediaIDs: number[]): Promise<void> => {
@@ -237,10 +230,8 @@ const buildDetail = async (db, row: CollectionRow, withThumbnails: boolean): Pro
     return detail;
 }
 
-/* The caller's own collections in their order. The media lookups are one query per chunk, not one per collection. */
-const listCollections = async (db, user: CurrentUser, query: unknown): Promise<CollectionSummary[]> => {
-    const withThumbnails = parseThumbnailsQuery(query);
-    const rows = await getCollectionsForUser(db, user.id);
+/* The responses with media as IDs, for `rows` in order. The media lookups are one query per chunk, not one per collection. */
+const buildSummaries = async (db, rows: CollectionRow[], withThumbnails: boolean): Promise<CollectionSummary[]> => {
     const links = await getMediaLinksForCollections(db, rows.map(row => row.id));
     const mediaIDsByCollection = new Map<number, number[]>();
     for (const { collectionID, mediaID } of links) {
@@ -276,14 +267,30 @@ const listCollections = async (db, user: CurrentUser, query: unknown): Promise<C
     });
 }
 
-/* One collection the caller may see: their own, or someone else's public one. */
-const getCollection = async (db, user: CurrentUser, id: number, query: unknown): Promise<CollectionDetail> => {
-    const withThumbnails = parseThumbnailsQuery(query);
-    return buildDetail(db, await findCollection(db, user, id, false), withThumbnails);
+/* The response for one collection: media as IDs with `asIDs` (?media=ids), which loads no nodes, or as full nodes. */
+const buildResponse = async (db, row: CollectionRow, asIDs: boolean, withThumbnails: boolean = false): Promise<CollectionDetail | CollectionSummary> =>
+    asIDs ? (await buildSummaries(db, [row], withThumbnails))[0] : buildDetail(db, row, withThumbnails);
+
+/* The caller's own collections in their order. */
+const listCollections = async (db, user: CurrentUser, query: unknown): Promise<CollectionSummary[]> => {
+    const withThumbnails = parseThumbnails(parseQueryParams(query, ['thumbnails']));
+    return buildSummaries(db, await getCollectionsForUser(db, user.id), withThumbnails);
 }
 
-/* Creates a collection at the end of the caller's list. Private, with a default name, unless the body says otherwise. */
-const createCollection = async (db, user: CurrentUser, body: unknown): Promise<CollectionDetail> => {
+/* One collection the caller may see: their own, or someone else's public one. */
+const getCollection = async (db, user: CurrentUser, id: number, query: unknown): Promise<CollectionDetail | CollectionSummary> => {
+    const params = parseQueryParams(query, ['thumbnails', 'media']);
+    const withThumbnails = parseThumbnails(params);
+    const asIDs = parseMediaAsIDs(params);
+    return buildResponse(db, await findCollection(db, user, id, false), asIDs, withThumbnails);
+}
+
+/*
+ * Creates a collection at the end of the caller's list. Private, with a default name, unless the body says otherwise.
+ * Only `media` is read from `query`.
+ */
+const createCollection = async (db, user: CurrentUser, body: unknown, query: Record<string, unknown> = {}): Promise<CollectionDetail | CollectionSummary> => {
+    const asIDs = parseMediaAsIDs(query);
     // no body at all is a blank collection
     const fields = parseBody(body ?? {}, FIELDS);
     const name = fields.name === undefined ? undefined : parseName(fields.name);
@@ -312,14 +319,18 @@ const createCollection = async (db, user: CurrentUser, body: unknown): Promise<C
         return collectionID;
     });
     // just written above
-    return buildDetail(db, (await getCollectionByID(db, id))!, false);
+    return buildResponse(db, (await getCollectionByID(db, id))!, asIDs);
 }
 
 /**
  * Changes the fields present in the body and leaves the rest. `media` replaces the whole ordered list and `tags` all the
- * tags. If the new list drops the cover's media and the body doesn't set a cover, the cover is cleared.
+ * tags. If the new list drops the cover's media and the body doesn't set a cover, the cover is cleared. Only `media` is
+ * read from `query`.
  */
-const updateCollection = async (db, user: CurrentUser, id: number, body: unknown): Promise<CollectionDetail> => {
+const updateCollection = async (
+    db, user: CurrentUser, id: number, body: unknown, query: Record<string, unknown> = {},
+): Promise<CollectionDetail | CollectionSummary> => {
+    const asIDs = parseMediaAsIDs(query);
     const fields = parseBody(body, FIELDS);
     if (Object.keys(fields).length === 0) {
         throw createError(400, `Provide at least one of: ${FIELDS.join(', ')}`);
@@ -352,12 +363,115 @@ const updateCollection = async (db, user: CurrentUser, id: number, body: unknown
             coverMediaID,
             tags: tags === undefined ? undefined : JSON.stringify(tags),
             isPublic,
-            // always moves forward, so two edits in the same millisecond still change it
-            updatedAt: Math.max(Date.now(), row.updatedAt + 1),
+            updatedAt: nextUpdatedAt(row),
         });
     });
     // just written above
-    return buildDetail(db, (await getCollectionByID(db, id))!, false);
+    return buildResponse(db, (await getCollectionByID(db, id))!, asIDs);
+}
+
+/*
+ * The body of POST /collection/:id/media: `media`, a list of IDs, or `query`, a search in a saved search's form. A query
+ * can't have `count`: it's a page size, and would quietly add one page of a larger search.
+ */
+const parseAddBody = (body: unknown): { ids: number[] } | { search: MediaSearch } => {
+    const fields = parseBody(body, ['media', 'query']);
+    if ((fields.media === undefined) === (fields.query === undefined)) {
+        throw createError(400, 'Provide either media or query');
+    }
+    if (fields.media !== undefined) {
+        const ids = parseMediaIDs(fields.media);
+        if (ids.length === 0) {
+            throw createError(400, 'media must list at least one Media ID');
+        }
+        return { ids };
+    }
+    const raw = queryObjectToRaw(fields.query);
+    if (raw.count !== undefined) {
+        throw createError(400, 'query.count isn\'t allowed here: every match is added');
+    }
+    return { search: parseMediaSearch(raw, { allowIncludes: false }).search };
+}
+
+/**
+ * Adds media to the end of the collection: the IDs given, or everything a search matches, in its order. Media already in
+ * the collection keeps its place. Throws a 409, adding nothing, if the collection would pass MAX_MEDIA.
+ */
+const addMediaToCollection = async (db, user: CurrentUser, id: number, body: unknown): Promise<AddCollectionMediaResponse> => {
+    const request = parseAddBody(body);
+    // before the transaction, since it may open one of its own
+    const prepared = 'search' in request ? await prepareSearch(db, user, request.search) : null;
+    return withTransaction(db, async () => {
+        const row = await findCollection(db, user, id, true);
+        let wanted: number[];
+        if ('search' in request) {
+            wanted = await getMediaIDs(db, request.search, { userID: user.id, hydrusActive: prepared!.hydrusActive });
+        } else {
+            wanted = request.ids;
+            await assertMediaExist(db, wanted);
+        }
+        const current = new Set(await getMediaIDsForCollection(db, id));
+        const added = wanted.filter(mediaID => !current.has(mediaID));
+        const mediaCount = current.size + added.length;
+        if (mediaCount > MAX_MEDIA) {
+            throw createError(409, `A collection can have at most ${MAX_MEDIA} media. This one has room for ${Math.max(0, MAX_MEDIA - current.size)} more, and this would add ${added.length}`);
+        }
+        let { updatedAt } = row;
+        if (added.length > 0) {
+            await appendCollectionMedia(db, id, added);
+            updatedAt = nextUpdatedAt(row);
+            await updateCollectionRow(db, id, { updatedAt });
+        }
+        return { added, skipped: wanted.length - added.length, mediaCount, updatedAt };
+    });
+}
+
+/* Removes media from the collection, clearing the cover if it was one of them. IDs that aren't in it are ignored. */
+const removeMediaFromCollection = async (db, user: CurrentUser, id: number, body: unknown): Promise<RemoveCollectionMediaResponse> => {
+    const ids = parseMediaIDList(parseBody(body, ['media']).media, MAX_MEDIA);
+    return withTransaction(db, async () => {
+        const row = await findCollection(db, user, id, true);
+        const current = new Set(await getMediaIDsForCollection(db, id));
+        const removed = ids.filter(mediaID => current.has(mediaID));
+        let { coverMediaID, updatedAt } = row;
+        if (removed.length > 0) {
+            await removeCollectionMedia(db, id, removed);
+            if (coverMediaID !== null && removed.includes(coverMediaID)) {
+                coverMediaID = null;
+            }
+            updatedAt = nextUpdatedAt(row);
+            await updateCollectionRow(db, id, { coverMediaID, updatedAt });
+        }
+        return { removed, mediaCount: current.size - removed.length, coverMediaID, updatedAt };
+    });
+}
+
+/* Moves one item directly before another, `{ before: <mediaID> }`, or to the end, `{ before: null }`. */
+const moveMediaInCollection = async (db, user: CurrentUser, id: number, mediaID: number, body: unknown): Promise<void> => {
+    const fields = parseBody(body, ['before']);
+    if (fields.before === undefined) {
+        throw createError(400, 'before is required: a Media ID, or null for the end');
+    }
+    const before = fields.before === null ? null : parseID(fields.before, 'before');
+    await withTransaction(db, async () => {
+        const row = await findCollection(db, user, id, true);
+        const order = await getMediaIDsForCollection(db, id);
+        const at = order.indexOf(mediaID);
+        if (at === -1) {
+            throw createError(404, `Media ${mediaID} isn't in collection ${id}`);
+        }
+        if (before === mediaID) {
+            throw createError(400, 'before can\'t be the item being moved');
+        }
+        if (before !== null && !order.includes(before)) {
+            throw createError(400, `before: Media ${before} isn't in collection ${id}`);
+        }
+        if ((order[at + 1] ?? null) === before) {
+            return; // already there
+        }
+        await moveCollectionMedia(db, id, mediaID, before);
+        await updateCollectionRow(db, id, { updatedAt: nextUpdatedAt(row) });
+    });
 }
 
 /* Sets the order of the caller's list. `order` must be exactly their collection IDs, each once. */
@@ -398,6 +512,9 @@ export {
     getCollection,
     createCollection,
     updateCollection,
+    addMediaToCollection,
+    removeMediaFromCollection,
+    moveMediaInCollection,
     reorderCollections,
     deleteCollection,
     pickDefaultName,

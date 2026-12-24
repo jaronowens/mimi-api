@@ -651,14 +651,12 @@ describe('/collection in multi-user mode', () => {
             }
         });
 
-        it('picks different media on different requests when there are more than 3', async () => {
+        it('gives the first items in collection order, the same every time', async () => {
             const created = (await post(token, { media: ids(...imageNames) }).expect(201)).body;
-            const seen = new Set<string>();
-            for (let i = 0; i < 40; i++) {
-                const body = (await get(`/api/collection/${created.id}?thumbnails=true`, token).expect(200)).body;
-                seen.add([...body.thumbnails].sort().join());
+            const first = created.media.slice(0, 3).map(node => node.previewURL);
+            for (let i = 0; i < 3; i++) {
+                assert.deepEqual((await get(`/api/collection/${created.id}?thumbnails=true`, token).expect(200)).body.thumbnails, first);
             }
-            assert.ok(seen.size > 1, 'the random pick varies');
         });
 
         it('returns every thumbnail there is when there are fewer than 3, and [] for an empty collection', async () => {

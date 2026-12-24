@@ -312,6 +312,26 @@ describe('parseMediaSearch: user-data filters', () => {
     });
 });
 
+describe('parseMediaSearch: collection', () => {
+    it('reads the ID, and sort=collection with it', () => {
+        assert.deepEqual(parseFilters({ collection: '5' }), { collection: 5 });
+        assert.deepEqual(parseFilters({ collection: '5', sort: 'collection' }), { collection: 5, sort: 'collection' });
+    });
+
+    it('rejects a bad ID, and sort=collection without one', () => {
+        for (const query of [{ collection: '0' }, { collection: '-1' }, { collection: '1.5' }, { collection: 'a' }, { collection: '' }, { sort: 'collection' }]) {
+            assert.throws(() => parseFilters(query), is400, JSON.stringify(query));
+        }
+    });
+
+    it('rejects both with allowCollection: false, for saved searches', () => {
+        for (const query of [{ collection: '5' }, { sort: 'collection' }]) {
+            assert.throws(() => parseMediaSearch(query, { allowIncludes: false, allowCollection: false }), is400);
+        }
+        assert.deepEqual(parseMediaSearch({ sort: 'views' }, { allowIncludes: false, allowCollection: false }).search, { sort: 'views' });
+    });
+});
+
 describe('parseMediaSearch: include and apps', () => {
     const includes = (query: Record<string, unknown>) => parseMediaSearch(query, { allowIncludes: true }).includes;
 

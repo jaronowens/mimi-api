@@ -143,6 +143,51 @@ const replaceCollectionMedia = async (db, collectionID: number, mediaIDs: number
     }
 }
 
+/* Adds `mediaIDs` after the collection's last item, in order. None of them may already be in it. */
+const appendCollectionMedia = async (db, collectionID: number, mediaIDs: number[]): Promise<void> => {
+    if (mediaIDs.length === 0) {
+        return;
+    }
+    const first = await getNextMediaPosition(db, collectionID);
+    const statement = await db.prepare('INSERT INTO Collections_Media (collectionID, mediaID, position) VALUES (?, ?, ?)');
+    try {
+        for (let i = 0; i < mediaIDs.length; i++) {
+            await statement.run([collectionID, mediaIDs[i], first + i]);
+        }
+    } finally {
+        await statement.finalize();
+    }
+}
+
+/* Removes `mediaIDs` from the collection. The rest keep their positions, which may leave gaps. */
+const removeCollectionMedia = async (db, collectionID: number, mediaIDs: number[]): Promise<void> => {
+    for (const ids of chunk(mediaIDs)) {
+        await db.run(
+            `DELETE FROM Collections_Media WHERE collectionID = ? AND mediaID IN (${ids.map(() => '?').join(', ')})`,
+            [collectionID, ...ids]
+        );
+    }
+}
+
+/* Moves one item directly before `before`, or to the end when it's null. Both must be in the collection. */
+const moveCollectionMedia = async (db, collectionID: number, mediaID: number, before: number | null): Promise<void> => {
+    let position: number;
+    if (before === null) {
+        position = await getNextMediaPosition(db, collectionID);
+    } else {
+        ({ position } = await db.get('SELECT position FROM Collections_Media WHERE collectionID = ? AND mediaID = ?', [collectionID, before]));
+        // opens a gap where `before` was
+        await db.run('UPDATE Collections_Media SET position = position + 1 WHERE collectionID = ? AND position >= ?', [collectionID, position]);
+    }
+    await db.run('UPDATE Collections_Media SET position = ? WHERE collectionID = ? AND mediaID = ?', [position, collectionID, mediaID]);
+}
+
+/* The position after a collection's last item. */
+const getNextMediaPosition = async (db, collectionID: number): Promise<number> => {
+    const { next } = await db.get('SELECT COALESCE(MAX(position) + 1, 0) AS next FROM Collections_Media WHERE collectionID = ?', [collectionID]);
+    return next;
+}
+
 /* Removes every link from a collection to its media. */
 const deleteCollectionMedia = async (db, collectionID: number): Promise<void> => {
     await db.run('DELETE FROM Collections_Media WHERE collectionID = ?', [collectionID]);
@@ -225,6 +270,9 @@ export {
     getMediaIDsForCollection,
     getMediaLinksForCollections,
     replaceCollectionMedia,
+    appendCollectionMedia,
+    removeCollectionMedia,
+    moveCollectionMedia,
     deleteCollectionMedia,
     getExistingMediaIDs,
     deleteCollectionLinksForMedia,

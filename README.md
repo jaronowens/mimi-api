@@ -81,11 +81,14 @@ Delete the scratch database file (and its `-wal` and `-shm` files) to start it f
 | `/api/user` | POST | Signs up a new user. No token needed. Refused with `409` until `default` has a PIN. |
 | `/api/user` | PUT | Changes the current user's display name and/or PIN. |
 | `/api/collection` | GET | Lists the current user's collections, in their order. Accepts `?thumbnails=true`. |
-| `/api/collection/:id` | GET | Returns one collection. Public collections of other users are visible; private ones give `404`. Accepts `?thumbnails=true`. |
+| `/api/collection/:id` | GET | Returns one collection. Public collections of other users are visible; private ones give `404`. Accepts `?thumbnails=true` and `?media=ids`. |
 | `/api/collection` | POST | Creates a collection owned by the current user. Returns `201`. |
 | `/api/collection/:id` | PUT | Partially updates a collection the current user owns. Someone else's public collection gives `403`. |
 | `/api/collection/order` | PUT | Sets the order of the current user's collections. Returns `204`. |
 | `/api/collection/:id` | DELETE | Deletes a collection the current user owns. Returns `204`. |
+| `/api/collection/:id/media` | POST | Adds media to the end of a collection: a list of IDs, or everything a search matches. |
+| `/api/collection/:id/media` | DELETE | Removes media from a collection. |
+| `/api/collection/:id/media/:mediaID` | PUT | Moves one item within a collection. Returns `204`. |
 | `/api/user/media/:mediaID` | GET | Returns the current user's rating, reaction, views, chances and picks for one media node. |
 | `/api/user/media` | GET | Bulk read of the same data with `?ids=1,2,3`. |
 | `/api/user/media` | PATCH | Applies a batch of rating, reaction and counter changes. All or nothing. |
@@ -150,7 +153,8 @@ Delete the scratch database file (and its `-wal` and `-shm` files) to start it f
 | `picks`     | Comma list of `N`, `N-M` or `N-`, where each is a whole number of 0 or more. Items are ORed. |
 | `views`     | Same format as `picks`. |
 | `chances`   | Same format as `picks`. |
-| `sort`      | `id` (the default, ascending), `newest` (`id` descending), `rating`, `picks`, `views`, `chances` or `rank`. All but `id` sort descending, with unrated media last for `rating` and media with no rank score last for `rank`. Ties are broken by id, ascending. |
+| `collection` | A collection's ID: only media in it. `404` if it doesn't exist or is someone else's private one. Can't be stored in a saved search. Loaned items stay in the results while Hydrus is offline, as they do in `/collection`. |
+| `sort`      | `id` (the default, ascending), `newest` (`id` descending), `rating`, `picks`, `views`, `chances`, `rank` or `collection` (the collection's own order, which needs `collection`). All but `id` and `collection` sort descending, with unrated media last for `rating` and media with no rank score last for `rank`. Ties are broken by id, ascending. |
 | `include`   | A comma list of `user` and `rank`. `user` adds a `user` object to each item: `{ rating, reaction, views, chances, picks }`. `rank` adds `rankScore`, the caller's rank score (see [`/rank`](#rank)), or `null`. |
 | `apps`      | A comma list of app IDs, for example `session,quiz`. Adds an `apps` object with each app's data for that media, as `{}` if it has none. `*` adds every app that has data for that media. |
 
@@ -285,8 +289,22 @@ Collections are ordered, named lists of media nodes owned by a user. Every route
 | `PUT /collection/:id` | same fields, partial (at least one; `{}` is refused) | `200` the updated collection | `400` invalid data, `401`, `403` someone else's public collection, `404` missing or someone else's private collection |
 | `PUT /collection/order` | `{ order: [ids] }` | `204` | `400` not exactly the caller's collection IDs (missing, extra or repeated), `401` |
 | `DELETE /collection/:id` | | `204` | `400` bad id, `401`, `403` someone else's public collection, `404` missing or private |
+| `POST /collection/:id/media` | `{ media: [ids] }` or `{ query }` | `200` `{ added, skipped, mediaCount, updatedAt }` | `400` invalid data, `401`, `403`, `404`, `409` it would pass 10,000 items |
+| `DELETE /collection/:id/media` | `{ media: [ids] }` | `200` `{ removed, mediaCount, coverMediaID, updatedAt }` | `400` invalid data, `401`, `403`, `404` |
+| `PUT /collection/:id/media/:mediaID` | `{ before: <mediaID> }`, or `{ before: null }` for the end | `204` | `400` `before` is missing, isn't in the collection or is the same item, `401`, `403`, `404` also when the item isn't in the collection |
 
 `media` replaces the whole list on `PUT`, and the order given is the collection's order. Unknown body fields get `400`.
+
+**Adding, removing and moving** ([specs/27-collection-membership](specs/27-collection-membership/spec.md)). Use the `/media` routes for single changes: each says only what changes, so changes sent at the same time are all kept.
+
+- **Adding** puts new media at the end. Media already there keeps its place and counts in `skipped`; `added` lists the new IDs. `query` is written like a saved search's (see [`/search`](#search)) and adds every match, on every page, in the order of its `sort`. It can also have `collection`, to copy another collection, but not `count`.
+- **Removing** ignores IDs that aren't in the collection, so it's safe to repeat. Removing the cover's media clears the cover.
+- **Moving** puts the item directly before another one.
+- A request that changes nothing leaves `updatedAt` alone.
+
+To read a collection a page at a time, use `GET /media?collection=<id>&sort=collection`. Its `total` leaves out items with no file anywhere, so it can be lower than `mediaCount`.
+
+**`?media=ids`** (on `GET /collection/:id`, `POST /collection` and `PUT /collection/:id`) answers with `mediaIDs` in place of `media`, so no nodes are loaded.
 
 **Field rules:**
 
@@ -297,7 +315,7 @@ Collections are ordered, named lists of media nodes owned by a user. Every route
 - `media`: an ordered array of up to 10,000 media IDs, with no repeats. Every ID must be a positive integer naming an existing media node, mounted or not. Otherwise the request gets `400`, listing up to 20 bad IDs, and nothing is saved.
 - `isPublic`: `true` or `false`. Defaults to `false`.
 
-**`?thumbnails=true`** (on both `GET` routes) adds `thumbnails`: up to three thumbnail URLs. The cover comes first if it has a thumbnail, and the rest are picked at random, without repeats, from mounted JPG, PNG and WebP media. GIFs, videos and unmounted media are skipped. Other values, or any other query parameter, get `400`. A new random pick is made on every request.
+**`?thumbnails=true`** (on both `GET` routes) adds `thumbnails`: up to three thumbnail URLs. The cover comes first if it has a thumbnail, and the rest are the first items in collection order that have one. GIFs, videos and media with no file are skipped, since they have no thumbnail. Other values, or any other unknown query parameter, get `400`.
 
 **Response shape:**
 
@@ -461,7 +479,7 @@ curl -X PATCH http://localhost:<port>/api/apps/session/media \
 
 A saved search is a named query, owned by a user, that can be run again later. The route is singular, like `/collection`. Every route needs a token in multi-user mode. A search that belongs to someone else gets `404`, the same as one that doesn't exist.
 
-The query is a JSON object. It takes the same filters as `GET /media` (`name`, `extension`, `isVideo`, `hash`, `tags`, `fileSource`, `domain`, `count`, `reaction`, `rating`, `picks`, `views`, `chances`) plus `sort`. `tags` is a JSON array, and every other value is a string. `include`, `apps` and `offset` aren't allowed in a saved query, because they're request options. A `count` saved before the 500 cap runs as 500. The query is normalized when it's saved, so `jpeg` becomes `jpg`, tag names are cleaned up, and an empty `tags` is dropped. `unknownTags` lists any terms in the query that match no tag: a tag that no longer exists, or a `creator:*` or `*:owler` that no tag has. It's worked out when the search is read, and isn't stored.
+The query is a JSON object. It takes the same filters as `GET /media` (`name`, `extension`, `isVideo`, `hash`, `tags`, `fileSource`, `domain`, `count`, `reaction`, `rating`, `picks`, `views`, `chances`) plus `sort`. `tags` is a JSON array, and every other value is a string. `include`, `apps` and `offset` aren't allowed in a saved query, because they're request options. Neither are `collection` and `sort=collection`, because the search would break when the collection is deleted. A `count` saved before the 500 cap runs as 500. The query is normalized when it's saved, so `jpeg` becomes `jpg`, tag names are cleaned up, and an empty `tags` is dropped. `unknownTags` lists any terms in the query that match no tag: a tag that no longer exists, or a `creator:*` or `*:owler` that no tag has. It's worked out when the search is read, and isn't stored.
 
 | Endpoint | Body | Success | Errors |
 | -------- | ---- | ------- | ------ |
@@ -525,7 +543,7 @@ Tag ranking learns which tags a user likes from which of two images they prefer.
 
 **Parameters and fields:**
 
-- `GET /rank/matchup` takes the `GET /media` filters to narrow the pool, or `search=<id>` for a saved search, with any other filters laid over it. `sort` and `count` are ignored. `include` and `apps` work as on `GET /media` for the two nodes. Matchmaking uses only the content model: the pool is images (never videos) with at least 3 content tags, a pair must differ in at least one content tag on each side, and `winProbability` comes from the content model. Identity tags still learn from every comparison where both images have some. Pairs the user has already compared never come back, and items from the last 20 matchups are avoided while there are others. Media the user has compared often are offered less, and tags on fewer than 3 media don't count toward how uncertain an item is, since learning them says nothing about other media. `winProbability` is the predicted chance that `left` wins.
+- `GET /rank/matchup` takes the `GET /media` filters to narrow the pool, or `search=<id>` for a saved search, with any other filters laid over it. `collection=<id>` limits it to a collection. `sort` and `count` are ignored. `include` and `apps` work as on `GET /media` for the two nodes. Matchmaking uses only the content model: the pool is images (never videos) with at least 3 content tags, a pair must differ in at least one content tag on each side, and `winProbability` comes from the content model. Identity tags still learn from every comparison where both images have some. Pairs the user has already compared never come back, and items from the last 20 matchups are avoided while there are others. Media the user has compared often are offered less, and tags on fewer than 3 media don't count toward how uncertain an item is, since learning them says nothing about other media. `winProbability` is the predicted chance that `left` wins.
 - `result` is `left`, `right` or `draw`. A comparison is `{ id, left, right, result, createdAt }`, where `left` and `right` are media IDs.
 - `GET /rank/comparisons?count=<n>`: default 50, at most 1,000.
 - `GET /rank/tags?count=<n>&order=<order>&reverse=true&kind=<kind>`: `order` is `confident` (the default, by lower bound), `affinity` or `uncertain` (by sigma), each highest first. `reverse=true` flips it, so `order=affinity&reverse=true` lists the tags the user likes least. `kind` is `content` or `identity`; without it both are listed. `count` defaults to 50, at most 1,000. Excluded tags are never listed, and `comparisons` counts the updates from the tag's own kind's model.

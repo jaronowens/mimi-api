@@ -22,7 +22,7 @@ type TagQuery = TagTerm[][];
 /* One item of a rating, picks, views or chances filter: an inclusive range (max null = no upper bound), or 'none' (rating only). */
 type RangeItem = { min: number, max: number | null } | 'none';
 
-type MediaSort = 'id' | 'newest' | 'rating' | 'picks' | 'views' | 'chances' | 'rank';
+type MediaSort = 'id' | 'newest' | 'rating' | 'picks' | 'views' | 'chances' | 'rank' | 'collection';
 
 /* The parsed GET /media query parameters. A field that's left out doesn't filter. */
 interface MediaSearch {
@@ -34,6 +34,7 @@ interface MediaSearch {
     // where the file comes from (specs/19-hydrus-mirror): local files only, or loaned files from Hydrus only
     fileSource?: 'local' | 'hydrus';
     domains?: string[]; // Hydrus local file domain keys, ORed: only files in one of them (specs/19-hydrus-mirror)
+    collection?: number; // only media in this collection (specs/27-collection-membership). The caller checks it's visible
     count?: number; // a positive integer, at most MAX_COUNT; left out means no limit here (GET /media defaults it)
     // The user-data filters apply to the user running the search. Items in one list are ORed.
     reaction?: (Reaction | 'none')[];
@@ -41,7 +42,7 @@ interface MediaSearch {
     picks?: RangeItem[];
     views?: RangeItem[];
     chances?: RangeItem[];
-    sort?: MediaSort; // left out means 'id'; newest is id descending
+    sort?: MediaSort; // left out means 'id'; newest is id descending; collection needs `collection`
 }
 
 /* What to attach to each result, parsed apart from the filters: it changes how results are returned, not which match. */

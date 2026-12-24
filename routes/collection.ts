@@ -7,6 +7,9 @@ import {
     createCollection,
     updateCollection,
     deleteCollection,
+    addMediaToCollection,
+    removeMediaFromCollection,
+    moveMediaInCollection,
 } from '../service/collectionService';
 import { API_PREFIX } from '../util/requestURL';
 
@@ -18,6 +21,7 @@ import { API_PREFIX } from '../util/requestURL';
 // - GET /: list the user's collections.
 // - PUT /order: reorder the collections. Registered before /:id so "order" is not read as an id.
 // - GET /:id, PUT /:id, DELETE /:id: act on one collection.
+// - POST /:id/media, DELETE /:id/media, PUT /:id/media/:mediaID: add, remove and move media in one collection.
 // - POST /: create a collection.
 const router = Router();
 
@@ -45,7 +49,7 @@ router.get('/:id', authenticate, async (req, res) => {
 router.post('/', authenticate, async (req, res) => {
     const db = await req.app.locals.db;
     // req.body is undefined without a JSON body; the service rejects it with a 400
-    const result = await createCollection(db, res.locals.user, req.body);
+    const result = await createCollection(db, res.locals.user, req.body, req.query);
     res.location(`${API_PREFIX}/collection/${result.id}`).status(201).json(result);
 });
 
@@ -53,7 +57,30 @@ router.post('/', authenticate, async (req, res) => {
 router.put('/:id', authenticate, async (req, res) => {
     const id = parseId(req.params.id as string);
     const db = await req.app.locals.db;
-    res.json(await updateCollection(db, res.locals.user, id, req.body));
+    res.json(await updateCollection(db, res.locals.user, id, req.body, req.query));
+});
+
+/* Add media to the end of a collection: { media: [ids] }, or { query } for everything a search matches. */
+router.post('/:id/media', authenticate, async (req, res) => {
+    const id = parseId(req.params.id as string);
+    const db = await req.app.locals.db;
+    res.json(await addMediaToCollection(db, res.locals.user, id, req.body));
+});
+
+/* Remove media from a collection: { media: [ids] }. */
+router.delete('/:id/media', authenticate, async (req, res) => {
+    const id = parseId(req.params.id as string);
+    const db = await req.app.locals.db;
+    res.json(await removeMediaFromCollection(db, res.locals.user, id, req.body));
+});
+
+/* Move one item within a collection: { before: <mediaID> }, or { before: null } for the end. */
+router.put('/:id/media/:mediaID', authenticate, async (req, res) => {
+    const id = parseId(req.params.id as string);
+    const mediaID = parseId(req.params.mediaID as string);
+    const db = await req.app.locals.db;
+    await moveMediaInCollection(db, res.locals.user, id, mediaID, req.body);
+    res.sendStatus(204);
 });
 
 /* Delete a collection. */

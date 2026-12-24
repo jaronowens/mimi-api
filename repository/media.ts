@@ -134,6 +134,8 @@ const ORDER_BY: Record<MediaSort, string> = {
     chances: 'COALESCE(um.chances, 0) DESC, Media.id',
     // descending, with media that have no rank score last (specs/trueskill)
     rank: 'rankScore IS NULL, rankScore DESC, Media.id',
+    // the collection's own order; mediaQueryParts joins cm for search.collection, which this sort requires
+    collection: 'cm.position, Media.id',
 };
 
 /*
@@ -234,18 +236,20 @@ const mediaQueryParts = (search: MediaSearch, joinUser: boolean, userID: number 
         where.push(rangeFilter('COALESCE(um.chances, 0)', search.chances, params));
     }
 
-    // the join's parameter comes before every WHERE parameter in the SQL text
+    // the joins' parameters come before every WHERE parameter in the SQL text, in the order of the joins
+    const inCollection = search.collection !== undefined;
     const from = `${tableName}
         LEFT JOIN Local ON Local.id = Media.sourceID
         LEFT JOIN HydrusFiles hf ON hf.mediaID = Media.id
-        ${joinUser ? 'LEFT JOIN UserMedia um ON um.mediaID = Media.id AND um.userID = ?' : ''}`;
-    return { from, where: where.join('\n          AND '), params: [...(joinUser ? [userID] : []), ...params] };
+        ${joinUser ? 'LEFT JOIN UserMedia um ON um.mediaID = Media.id AND um.userID = ?' : ''}
+        ${inCollection ? 'JOIN Collections_Media cm ON cm.mediaID = Media.id AND cm.collectionID = ?' : ''}`;
+    return { from, where: where.join('\n          AND '), params: [...(joinUser ? [userID] : []), ...(inCollection ? [search.collection] : []), ...params] };
 }
 
-/* Whether a search needs the caller's UserMedia row joined: a user-data filter, a sort other than id, or the columns. */
+/* Whether a search needs the caller's UserMedia row joined: a user-data filter, a sort by user data, or the columns. */
 const needsUserJoin = (search: MediaSearch, withUserColumns: boolean): boolean => {
     const sort = search.sort ?? 'id';
-    return withUserColumns || (sort !== 'id' && sort !== 'newest')
+    return withUserColumns || !['id', 'newest', 'collection'].includes(sort)
         || search.reaction !== undefined || search.rating !== undefined
         || search.picks !== undefined || search.views !== undefined || search.chances !== undefined;
 }
@@ -297,6 +301,27 @@ const getMedia = async (db, search: MediaSearch = {}, { userID, withUserColumns 
         ORDER BY ${ORDER_BY[sort]}
         ${limit};
     `, [...selectParams, ...params, ...page]);
+}
+
+/**
+ * The IDs of every media getMedia would return for `search` with no count or offset, in the same order, without building
+ * the nodes' tag lists. `sort=rank` needs the user's affinities fresh, as for getMedia.
+ */
+const getMediaIDs = async (db, search: MediaSearch, { userID, hydrusActive = false }: MediaQueryOptions = {}): Promise<number[]> => {
+    const sort = search.sort ?? 'id';
+    const joinUser = needsUserJoin(search, false);
+    if (joinUser && userID === undefined) {
+        throw new Error('getMediaIDs needs a userID for user-data filters and sorts');
+    }
+    const byRank = sort === 'rank';
+    const { from, where, params } = mediaQueryParts(search, joinUser, userID, hydrusActive);
+    const rows = await db.all(`
+        SELECT Media.id AS id${byRank ? `, ${rankScoreSQL('Media.id')} AS rankScore` : ''}
+        FROM ${from}
+        WHERE ${where}
+        ORDER BY ${ORDER_BY[sort]}
+    `, [...(byRank ? rankScoreParams(userID!) : []), ...params]);
+    return rows.map(row => row.id);
 }
 
 /* How many rows getMedia would return for `search` with no count or offset: GET /media's `total`. */
@@ -623,6 +648,7 @@ export {
     syncUnlinkedLocalNodes,
     refreshMediaSources,
     getMedia,
+    getMediaIDs,
     synchronizeMedia,
     getMediaById,
     getMediaRowsByIds,

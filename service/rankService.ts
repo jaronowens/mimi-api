@@ -20,6 +20,7 @@ import {
 import { getExistingMediaIDs } from '../repository/collections';
 import { getMedia } from '../repository/media';
 import { isHydrusOnline } from './fileSource';
+import { findCollection } from './collectionAccess';
 import {
     MODEL_VERSION, LOWER_BOUND_Z, EPSILON, ANCHOR_SAMPLE, OPPONENT_SAMPLE, RECENT_MATCHUPS, MATCHUP_TRIES, EXPOSURE_WEIGHT, MIN_TAG_MEDIA,
     MIN_POOL_TAGS, MAX_TAG_RULES, TAG_KINDS, DEFAULT_KINDS,
@@ -334,17 +335,21 @@ const best = <T>(items: T[], score: (item: T) => number, random: Random): T | un
  * The pool's media IDs: images (never videos) with a file, local or loaned from Hydrus (specs/19-hydrus-mirror), matching
  * the GET /media filters in `rawQuery`, with at least MIN_POOL_TAGS content tags, and those content tags. Matchmaking runs
  * on the content model only (specs/25-tag-kinds). `sort` and `count` are ignored; `isVideo=true` gives an empty pool.
+ * Throws a 404 for a `collection` the caller can't see. Loaned items need Hydrus online here even with one.
  */
-const matchupPool = async (db, userID: number, rawQuery: Record<string, unknown>): Promise<Map<number, number[]>> => {
+const matchupPool = async (db, user: CurrentUser, rawQuery: Record<string, unknown>): Promise<Map<number, number[]>> => {
     const { search } = parseMediaSearch(rawQuery, { allowIncludes: false });
+    if (search.collection !== undefined) {
+        await findCollection(db, user, search.collection, false);
+    }
     if (search.isVideo === true) {
         return new Map();
     }
     delete search.sort;
     delete search.count;
     search.isVideo = false;
-    const ids: number[] = (await getMedia(db, search, { userID, hydrusActive: await isHydrusOnline(db) })).map(row => row.id);
-    const tags = await getEligibleTags(db, userID, ids);
+    const ids: number[] = (await getMedia(db, search, { userID: user.id, hydrusActive: await isHydrusOnline(db) })).map(row => row.id);
+    const tags = await getEligibleTags(db, user.id, ids);
     return new Map([...tags].map(([id, { content }]): [number, number[]] => [id, content])
         .filter(([, content]) => content.length >= MIN_POOL_TAGS));
 }
@@ -364,7 +369,7 @@ const getMatchup = async (
     const exposureWeight = options.exposureWeight ?? EXPOSURE_WEIGHT;
     const minTagMedia = options.minTagMedia ?? MIN_TAG_MEDIA;
     await ensureFresh(db, user);
-    const pool = await matchupPool(db, user.id, rawQuery);
+    const pool = await matchupPool(db, user, rawQuery);
     if (pool.size < 2) {
         throw createError(409, 'The pool has fewer than 2 images with enough tags to compare');
     }

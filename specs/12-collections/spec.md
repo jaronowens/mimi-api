@@ -58,4 +58,4 @@ Some test collections were created and added to the README in the fixtures direc
 - Tags are stored as JSON array text (for example `["claude","scenes"]`), not as a comma-delimited list.
 - Public collections are visible to logged-in users only; requests without a valid token get `401`.
 - The thumbnail rule means "if the collection has a cover image", not "if the media node has one".
-
+- Thumbnails after the cover were random at first. They are now the first items in collection order ([spec 27](../27-collection-membership/spec.md)).

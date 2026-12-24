@@ -33,6 +33,8 @@ const MAX_TAG_TERMS = 100;
 // The filters and sort: what a saved search can store
 const SEARCH_PARAMS = ['name', 'extension', 'isVideo', 'hash', 'tags', 'fileSource', 'domain', 'count', 'reaction', 'rating',
     'picks', 'views', 'chances', 'sort'];
+// A filter too, but not one a saved search can store: it would break when the collection is deleted
+const COLLECTION_PARAM = 'collection';
 // What to attach to each result. Not stored in saved searches, since they don't change which media match
 const INCLUDE_PARAMS = ['include', 'apps'];
 // How results are returned: what to attach, and which page (specs/19-hydrus-mirror). Never stored in a saved search
@@ -41,7 +43,7 @@ const MAX_RATING = 5;
 /* The most items one GET /media page holds, and how many it holds when `count` is left out (specs/19-hydrus-mirror). */
 const MAX_COUNT = 500;
 const DEFAULT_COUNT = 100;
-const SORTS: MediaSort[] = ['id', 'newest', 'rating', 'picks', 'views', 'chances', 'rank'];
+const SORTS: MediaSort[] = ['id', 'newest', 'rating', 'picks', 'views', 'chances', 'rank', 'collection'];
 const FILE_SOURCES = ['local', 'hydrus'];
 const INCLUDES = ['user', 'rank'];
 /* App IDs the server keeps for itself. `order` would clash with PUT /user/apps/order. */
@@ -172,6 +174,15 @@ const parseOffset = (raw: string): number => {
         throw createError(400, 'offset must be a whole number');
     }
     return offset;
+}
+
+/* collection: a collection's ID. Whether the caller can see it is checked by the service that runs the search. */
+const parseCollection = (raw: string): number => {
+    const id = /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(id)) {
+        throw createError(400, 'collection must be a collection ID (a positive whole number)');
+    }
+    return id;
 }
 
 const parseFileSource = (raw: string): 'local' | 'hydrus' => {
@@ -323,13 +334,17 @@ const parseIdList = (raw: unknown, max: number): number[] => {
  * non-empty string, and unknown parameters are rejected so a typo can't quietly return everything. Throws a 400 naming
  * the parameter.
  * `include` and `apps` say how to return results, not which media match, so they're only accepted with
- * `allowIncludes`. A saved search's query passes false.
+ * `allowIncludes`. A saved search's query passes false, and also passes false for `allowCollection`, since it can't store
+ * `collection` or `sort=collection` (specs/27-collection-membership).
  */
 const parseMediaSearch = (
     query: Record<string, unknown>,
-    { allowIncludes }: { allowIncludes: boolean }
+    { allowIncludes, allowCollection = true }: { allowIncludes: boolean, allowCollection?: boolean }
 ): { search: MediaSearch, includes: MediaIncludes, offset: number } => {
-    const allowed = allowIncludes ? [...SEARCH_PARAMS, ...RESULT_PARAMS] : SEARCH_PARAMS;
+    if (!allowCollection && (query.collection !== undefined || query.sort === 'collection')) {
+        throw createError(400, 'A saved search can\'t use collection or sort=collection');
+    }
+    const allowed = [...SEARCH_PARAMS, ...(allowCollection ? [COLLECTION_PARAM] : []), ...(allowIncludes ? RESULT_PARAMS : [])];
     for (const key of Object.keys(query)) {
         if (!allowIncludes && RESULT_PARAMS.includes(key)) {
             throw createError(400, `${key} isn't allowed here: it changes how results are returned, not which media match`);
@@ -387,6 +402,12 @@ const parseMediaSearch = (
     }
     if (query.sort !== undefined) {
         search.sort = parseSort(query.sort as string);
+    }
+    if (query.collection !== undefined) {
+        search.collection = parseCollection(query.collection as string);
+    }
+    if (search.sort === 'collection' && search.collection === undefined) {
+        throw createError(400, 'sort=collection needs collection=<id>');
     }
     const includes: MediaIncludes = { user: false, rank: false, apps: null };
     if (query.include !== undefined) {
@@ -469,6 +490,26 @@ const savedQueryToRaw = (query: SavedQuery): Record<string, string> => {
     return raw;
 }
 
+/**
+ * A query from a request body as raw GET /media parameters, for parseMediaSearch: it must be a JSON object with `tags` an
+ * array and every other value a string. Throws a 400.
+ */
+const queryObjectToRaw = (raw: unknown): Record<string, string> => {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        throw createError(400, 'query must be a JSON object');
+    }
+    for (const [key, value] of Object.entries(raw)) {
+        if (key === 'tags') {
+            if (!Array.isArray(value)) {
+                throw createError(400, 'query.tags must be a JSON array');
+            }
+        } else if (typeof value !== 'string') {
+            throw createError(400, `query.${key} must be a string`);
+        }
+    }
+    return savedQueryToRaw(raw as SavedQuery);
+}
+
 /*
  * A stored saved query as the parameters to run it with. A count saved before the cap existed (specs/19-hydrus-mirror)
  * runs as the cap, rather than failing every run; saving a new one over the cap is still a 400.
@@ -491,6 +532,7 @@ export {
     parseMediaSearch,
     serializeMediaSearch,
     savedQueryToRaw,
+    queryObjectToRaw,
     storedQueryToRaw,
     parseAppID,
     parseIdList,
