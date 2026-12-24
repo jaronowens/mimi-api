@@ -8,7 +8,7 @@ import { renameNamespace } from '../../service/namespaceService';
 import { renameOrMergeTag, removeTag, setMediaTags } from '../../service/tagService';
 import { deleteUserDataForMedia, deleteUserDataForUser } from '../../service/userMediaService';
 import { getRankScores, getTagKinds as getTagKindsSQL } from '../../repository/rank';
-import { MODEL_VERSION, SIGMA0, IDENTITY_WEIGHT, applyComparison, resolveKind } from '../../service/rankModel';
+import { MODEL_VERSION, SIGMA0, IDENTITY_WEIGHT, SCORE_PADDING, applyComparison, resolveKind } from '../../service/rankModel';
 import { withTransaction } from '../../util/transaction';
 
 /* A small seeded generator (mulberry32), so matchmaking tests are repeatable. */
@@ -227,7 +227,7 @@ describe('rankService', () => {
             assert.deepEqual((await affinityRows(alice)).map(row => row.name), ['elf', 'orc']);
             assert.deepEqual((await listTagAffinities(db, alice, {})).map(tag => tag.name).sort(), ['elf', 'orc']);
             const elf = (await affinityRows(alice)).find(row => row.name === 'elf').mu;
-            assert.ok(Math.abs((await getRankScores(db, alice.id, [a])).get(a) - elf) < 1e-9, 'only elf counts');
+            assert.ok(Math.abs((await getRankScores(db, alice.id, [a])).get(a) - elf / (1 + SCORE_PADDING)) < 1e-9, 'only elf counts');
         });
     });
 
@@ -271,7 +271,7 @@ describe('rankService', () => {
             assert.ok(!(await affinityRows(alice)).some(row => row.name === 'creator:owler'));
         });
 
-        it('rank score is the content mean plus IDENTITY_WEIGHT times the identity mean, null only with no affinity', async () => {
+        it('rank score is the padded content mean plus IDENTITY_WEIGHT times the padded identity mean, null only with no affinity', async () => {
             const [both, contentOnly, identityOnly, unscored, excludedOnly] = await tagged(
                 ['good', 'new', 'character:liked', 'series:new'], ['good', 'bad'], ['character:liked'], ['new', 'character:new'], ['meta:x']);
             const set = async (name: string, mu: number) => db.run(
@@ -281,9 +281,9 @@ describe('rankService', () => {
             await set('character:liked', 2);
             await set('meta:x', 9);
             const scores = await getRankScores(db, alice.id, [both, contentOnly, identityOnly, unscored, excludedOnly]);
-            assert.ok(Math.abs(scores.get(both) - ((4 + 0) / 2 + IDENTITY_WEIGHT * (2 + 0) / 2)) < 1e-12);
-            assert.ok(Math.abs(scores.get(contentOnly) - (4 - 1) / 2) < 1e-12);
-            assert.ok(Math.abs(scores.get(identityOnly) - IDENTITY_WEIGHT * 2) < 1e-12);
+            assert.ok(Math.abs(scores.get(both) - ((4 + 0) / (2 + SCORE_PADDING) + IDENTITY_WEIGHT * (2 + 0) / (2 + SCORE_PADDING))) < 1e-12);
+            assert.ok(Math.abs(scores.get(contentOnly) - (4 - 1) / (2 + SCORE_PADDING)) < 1e-12);
+            assert.ok(Math.abs(scores.get(identityOnly) - IDENTITY_WEIGHT * 2 / (1 + SCORE_PADDING)) < 1e-12);
             assert.equal(scores.get(unscored), null);
             assert.equal(scores.get(excludedOnly), null, 'meta: is excluded by default');
         });
@@ -337,12 +337,21 @@ describe('rankService', () => {
     });
 
     describe('rank scores', () => {
-        it('is the mean affinity of the eligible tags, unknown tags counting as 0, or null with no affinities', async () => {
+        it('ranks an item with several liked tags above one with a single, better-liked tag', async () => {
+            const [one, several] = await tagged(['p'], ['q', 'r', 's', 't']);
+            for (const [name, mu] of Object.entries({ p: 12, q: 8, r: 8, s: 8, t: 8 })) {
+                await db.run('INSERT INTO TagAffinities (userID, tagID, mu, sigma) SELECT ?, id, ?, 2 FROM Tags WHERE name = ?', [alice.id, mu, name]);
+            }
+            const scores = await getRankScores(db, alice.id, [one, several]);
+            assert.ok(scores.get(several) > scores.get(one));
+        });
+
+        it('is the padded mean affinity of the eligible tags, unknown tags counting as 0, or null with no affinities', async () => {
             const [m, unknown, none] = await tagged(['good', 'bad', 'new'], ['new', 'newer'], []);
             await db.run('INSERT INTO TagAffinities (userID, tagID, mu, sigma) SELECT ?, id, 4, 2 FROM Tags WHERE name = ?', [alice.id, 'good']);
             await db.run('INSERT INTO TagAffinities (userID, tagID, mu, sigma) SELECT ?, id, -1, 2 FROM Tags WHERE name = ?', [alice.id, 'bad']);
             const scores = await getRankScores(db, alice.id, [m, unknown, none]);
-            assert.equal(scores.get(m), (4 - 1 + 0) / 3);
+            assert.equal(scores.get(m), (4 - 1 + 0) / (3 + SCORE_PADDING));
             assert.equal(scores.get(unknown), null);
             assert.equal(scores.get(none), null);
             assert.equal((await getRankScores(db, bob.id, [m])).get(m), null, 'scores are per user');

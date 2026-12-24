@@ -5,7 +5,7 @@
  */
 import { chunk } from '../util/chunk';
 import { Affinity, ComparisonResult, TagRule } from '../entity/rank';
-import { DEFAULT_KINDS, IDENTITY_WEIGHT, TagKind } from '../service/rankModel';
+import { DEFAULT_KINDS, IDENTITY_WEIGHT, SCORE_PADDING, TagKind } from '../service/rankModel';
 
 type ComparisonRow = {
     id: number,
@@ -46,17 +46,18 @@ const kindExpr = (tagAlias: string): string =>
     `COALESCE(${tagAlias}_rx.kind, ${tagAlias}_rn.kind, ${defaultKindSQL(`${tagAlias}.namespace`)}, 'content')`;
 
 /*
- * A media item's rank score: the mean affinity of its content tags, plus IDENTITY_WEIGHT times the mean affinity of its
- * identity tags (specs/25-tag-kinds). A tag with no affinity counts as 0 (neutral), and a kind the item has no tags of
+ * A media item's rank score: the padded mean affinity of its content tags, plus IDENTITY_WEIGHT times that of its
+ * identity tags (specs/25-tag-kinds). A padded mean divides by the tag count + SCORE_PADDING, so a score resting on few
+ * tags stays near 0. A tag with no affinity counts as 0 (neutral), and a kind the item has no tags of
  * adds 0. NULL when none of its non-excluded tags has an affinity. `mediaExpr` is fixed SQL naming the media ID. Binds
  * the user three times (rankScoreParams). The one definition of the rank score: GET /media and agreement use it.
  */
 const rankScoreSQL = (mediaExpr: string): string => {
     const kind = kindExpr('rt');
-    const mean = (k: TagKind) => `COALESCE(
-        SUM(CASE WHEN ${kind} = '${k}' THEN COALESCE(ta.mu, 0.0) END) / SUM(CASE WHEN ${kind} = '${k}' THEN 1.0 END), 0.0)`;
+    const paddedMean = (k: TagKind) => `COALESCE(
+        SUM(CASE WHEN ${kind} = '${k}' THEN COALESCE(ta.mu, 0.0) END) / (SUM(CASE WHEN ${kind} = '${k}' THEN 1.0 END) + ${SCORE_PADDING}), 0.0)`;
     return `(
-    SELECT CASE WHEN COUNT(ta.tagID) > 0 THEN ${mean('content')} + ${IDENTITY_WEIGHT} * ${mean('identity')} END
+    SELECT CASE WHEN COUNT(ta.tagID) > 0 THEN ${paddedMean('content')} + ${IDENTITY_WEIGHT} * ${paddedMean('identity')} END
     FROM Media_DisplayTags rmt
     JOIN Tags rt ON rt.id = rmt.tagID
     ${kindJoins('rt')}

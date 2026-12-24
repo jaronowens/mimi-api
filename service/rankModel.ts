@@ -10,7 +10,7 @@ import { normalizeName } from '../util/tags';
 
 // Changing any model constant (mu, sigma, beta, tau, DEFAULT_KINDS, and anything else that changes how comparisons
 // replay) must bump MODEL_VERSION: every user's affinities are then rebuilt on next use. The matchmaking constants and
-// IDENTITY_WEIGHT below are only read when a matchup is made or a score computed, and never stored, so changing them
+// SCORE_PADDING and IDENTITY_WEIGHT below are only read when a matchup is made or a score computed, and never stored, so changing them
 // needs no bump. Version 2: tag kinds (specs/25-tag-kinds).
 const MODEL_VERSION = 2;
 // Every tag starts at mu 0 (decision J): a tag nobody has compared adds nothing to an item's strength, so tag count
@@ -54,8 +54,13 @@ const DEFAULT_KINDS: Readonly<Record<string, TagKind>> = Object.freeze({
     meta: 'excluded',
     page: 'excluded',
 });
-/* rankScore = content mean + IDENTITY_WEIGHT x identity mean. Only read when scoring. */
-const IDENTITY_WEIGHT = 0.25;
+/*
+ * rankScore = content part + IDENTITY_WEIGHT x identity part, where each part is the sum of that kind's affinities over
+ * its tag count + SCORE_PADDING: a mean, as if the item had that many more neutral tags. Without the padding, an item
+ * with one well-liked tag outranks items with many. Only read when scoring.
+ */
+const SCORE_PADDING = 3;
+const IDENTITY_WEIGHT = 0.5;
 
 const MAX_TAG_RULES = 200;
 
@@ -180,7 +185,7 @@ const normalizePattern = (raw: unknown): string => {
 export {
     MODEL_VERSION, MU0, SIGMA0, BETA, TAU, LOWER_BOUND_Z,
     EPSILON, ANCHOR_SAMPLE, OPPONENT_SAMPLE, RECENT_MATCHUPS, MATCHUP_TRIES, MIN_POOL_TAGS, EXPOSURE_WEIGHT, MIN_TAG_MEDIA,
-    TagKind, TAG_KINDS, DEFAULT_KINDS, IDENTITY_WEIGHT, MAX_TAG_RULES,
+    TagKind, TAG_KINDS, DEFAULT_KINDS, SCORE_PADDING, IDENTITY_WEIGHT, MAX_TAG_RULES,
     prior, withoutShared, applyComparison, winProbability, meanSigmaSq,
     namespaceOf, resolveKind, isNamespacePattern, normalizePattern,
 };
